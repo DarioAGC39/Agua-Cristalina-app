@@ -1,0 +1,26 @@
+<resources>
+    <string name="app_name">Agua Cristalina</string>
+    <string name="brand_slogan">¡ Su Agua de Confianza !</string>
+    <string name="brand_subtitle">Sistema Administrativo de Inventario y Ventas</string>
+    <string name="company_phone">Pedidos: 311 367 4559</string>
+    <string name="company_address">Calle 7 No. 6-03 Barrio Los Galias · Orito, Putumayo</string>
+    <string name="setup_title">Configuración Inicial del Sistema</string>
+    <string name="login_title">Inicio de Sesión</string>
+    <string name="nav_dashboard">Panel Principal</string>
+    <string name="nav_plant_dashboard">Panel de Planta</string>
+    <string name="nav_driver_dashboard">Panel de Domiciliario</string>
+    <string name="nav_client_dashboard">Mi Portal de Cliente</string>
+    <string name="nav_inventory">Inventario Diario</string>
+    <string name="nav_plant_inventory">Conteo Físico y Stock</string>
+    <string name="nav_sales">Venta Directa en Planta</string>
+    <string name="nav_deliveries">Domiciliarios y Convenios</string>
+    <string name="nav_clients">Clientes y Pedidos</string>
+    <string name="nav_closing">Cierre Diario</string>
+    <string name="nav_prices">Precios y Tarifas</string>
+    <string name="nav_materials">Tapas, Bandas y Químicos</string>
+    <string name="nav_cash">Caja Diaria y Arqueo</string>
+    <string name="nav_finance">Gastos, Compras y Nómina</string>
+    <string name="nav_operario_advances">Mis Anticipos</string>
+    <string name="nav_reports">Reportes, Auditoría y Usuarios</string>
+    <string name="nav_plant_audit">Bitácora de Planta</string>
+</resources>
