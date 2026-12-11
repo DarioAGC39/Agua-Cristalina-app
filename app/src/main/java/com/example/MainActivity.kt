@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -23,6 +24,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import com.example.audio.PurchaseVoiceHelper
 import com.example.model.AppScreen
 import com.example.notifications.HydrationNotificationHelper
 import com.example.ui.MainViewModel
@@ -54,19 +56,30 @@ class MainActivity : ComponentActivity() {
                 val state by vm.uiState.collectAsStateWithLifecycle()
                 val snackbarHostState = remember { SnackbarHostState() }
                 val context = LocalContext.current
+                val purchaseVoiceHelper = remember(context) { PurchaseVoiceHelper(context) }
+
+                DisposableEffect(purchaseVoiceHelper) {
+                    onDispose { purchaseVoiceHelper.release() }
+                }
+
+                LaunchedEffect(state.purchaseThankYouVoiceEventId) {
+                    if (state.purchaseThankYouVoiceEventId > 0L) {
+                        purchaseVoiceHelper.speakThankYou()
+                        vm.clearPurchaseThankYouVoiceEvent()
+                    }
+                }
 
                 val notifPermissionLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.RequestPermission()
                 ) { granted ->
                     HydrationNotificationHelper.markPermissionAsked(context)
-                    if (granted && HydrationNotificationHelper.isEnabled(context)) {
-                        HydrationNotificationHelper.scheduleReminders(context, forceUpdate = true)
+                    if (granted) {
+                        HydrationNotificationHelper.scheduleNextRandomReminder(context, forceReschedule = true)
                     }
                 }
 
                 LaunchedEffect(Unit) {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                        HydrationNotificationHelper.isEnabled(context) &&
                         !HydrationNotificationHelper.hasNotificationPermission(context) &&
                         !HydrationNotificationHelper.wasPermissionAsked(context)
                     ) {
@@ -143,12 +156,14 @@ class MainActivity : ComponentActivity() {
                                             vm.updateClientOrderStatus(orderId, "cancelado", null)
                                         },
                                         onAcceptClientOrder = vm::acceptClientOrderByDriver,
-                                        onMarkClientOrderDelivered = { orderId ->
-                                            vm.updateClientOrderStatus(orderId, "entregado", null)
+                                        onMarkClientOrderDelivered = { orderId, paidAmount, paymentNote ->
+                                            vm.updateClientOrderStatus(orderId, "entregado", null, paidAmount, paymentNote)
                                         },
                                         onUpdateOwnClientProfile = vm::updateOwnCustomerProfile,
                                         onCreateDriverSelfDispatch = vm::createSelfDispatch,
-                                        onRegisterDriverOwnReturn = vm::registerReturn
+                                        onUpdateDriverOwnDispatch = vm::updateDispatch,
+                                        onRegisterDriverOwnReturn = vm::registerReturn,
+                                        onUpdateDriverOwnReturn = vm::updateReturn
                                     )
                                 }
                                 composable(AppScreen.INVENTORY.route) {
@@ -174,7 +189,8 @@ class MainActivity : ComponentActivity() {
                                         products = state.products,
                                         sales = state.directSales,
                                         isBusy = state.isBusy,
-                                        onRegisterSale = vm::registerDirectSale
+                                        onRegisterSale = vm::registerDirectSale,
+                                        onUpdateSale = vm::updateDirectSale
                                     )
                                 }
                                 composable(AppScreen.DELIVERIES.route) {
@@ -183,6 +199,8 @@ class MainActivity : ComponentActivity() {
                                         businessDate = state.businessDate,
                                         activeMonth = state.activeMonth,
                                         dayClosed = dayClosed,
+                                        products = state.products,
+                                        deliverySurcharge = state.botellonDeliverySurcharge,
                                         drivers = state.drivers,
                                         dispatches = state.dispatches,
                                         settlements = state.settlements,
@@ -192,11 +210,15 @@ class MainActivity : ComponentActivity() {
                                         partnerMonthlyContracts = state.partnerMonthlyContracts,
                                         isBusy = state.isBusy,
                                         onCreateDispatch = vm::createDispatch,
+                                        onUpdateDispatch = vm::updateDispatch,
                                         onRegisterReturn = vm::registerReturn,
+                                        onUpdateReturn = vm::updateReturn,
                                         onSettleDriver = vm::settleDriver,
                                         onCreateDriver = vm::createDriver,
                                         onCreateAccountForDriver = vm::createAccountForDriver,
                                         onToggleDriverActive = vm::toggleDriverActive,
+                                        onUpdateDriver = vm::updateDriver,
+                                        onDeleteDriver = vm::deleteDriver,
                                         onCreateContract = vm::createDriverContract,
                                         onDeleteContract = vm::deleteDriverContract,
                                         onCreatePartnerCompany = vm::createPartnerCompany,
@@ -207,6 +229,7 @@ class MainActivity : ComponentActivity() {
                                     ClientsScreen(
                                         user = user,
                                         products = state.products,
+                                        deliverySurcharge = state.botellonDeliverySurcharge,
                                         customers = state.customers,
                                         orders = state.clientOrders,
                                         drivers = state.drivers,
@@ -214,6 +237,8 @@ class MainActivity : ComponentActivity() {
                                         onCreateCustomer = vm::createCustomer,
                                         onCreateAccountForCustomer = vm::createAccountForCustomer,
                                         onToggleCustomerActive = vm::toggleCustomerActive,
+                                        onUpdateCustomer = vm::updateCustomer,
+                                        onDeleteCustomer = vm::deleteCustomer,
                                         onCreateOrder = vm::createClientOrder,
                                         onUpdateOrderStatus = vm::updateClientOrderStatus
                                     )
@@ -234,6 +259,7 @@ class MainActivity : ComponentActivity() {
                                         priceHistory = state.priceHistory,
                                         motoRentalRate = state.motoRentalRate,
                                         cashBaseAmount = state.cashBaseAmount,
+                                        botellonDeliverySurcharge = state.botellonDeliverySurcharge,
                                         isBusy = state.isBusy,
                                         onUpdateProductPrice = vm::updateProductPrice,
                                         onUpdateGlobalConfig = vm::updateGlobalConfig
@@ -260,6 +286,7 @@ class MainActivity : ComponentActivity() {
                                         cashSummary = state.cashSummary,
                                         isBusy = state.isBusy,
                                         onAddMovement = vm::addCashMovement,
+                                        onUpdateMovement = vm::updateCashMovement,
                                         onCloseCash = vm::closeCashRegister
                                     )
                                 }
@@ -290,10 +317,14 @@ class MainActivity : ComponentActivity() {
                                         auditLogs = state.auditLogs,
                                         usersAdmin = state.usersAdmin,
                                         drivers = state.drivers,
+                                        customers = state.customers,
+                                        employees = state.employees,
                                         lastResetToken = state.lastGeneratedResetToken,
                                         isBusy = state.isBusy,
                                         onSelectReportPeriod = vm::setReportPeriod,
                                         onCreateUser = vm::createUser,
+                                        onUpdateUserAccount = vm::updateUserAccount,
+                                        onDeleteUserAccount = vm::deleteUserAccount,
                                         onToggleUserActive = vm::toggleUserActive,
                                         onGenerateRecoveryToken = vm::generateRecoveryToken,
                                         onClearResetToken = vm::clearResetToken

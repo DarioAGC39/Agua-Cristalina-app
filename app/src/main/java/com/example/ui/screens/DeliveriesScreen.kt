@@ -17,12 +17,15 @@ import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.LocalShipping
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -60,6 +63,7 @@ import com.example.model.DriverDto
 import com.example.model.DriverSettlementDto
 import com.example.model.PartnerCompanyDto
 import com.example.model.PartnerCompanyMonthlyRowDto
+import com.example.model.ProductDto
 import com.example.model.UserRole
 import com.example.ui.components.AguaCard
 import com.example.ui.components.BadgeTone
@@ -84,6 +88,8 @@ fun DeliveriesScreen(
     businessDate: String,
     activeMonth: String,
     dayClosed: Boolean,
+    products: List<ProductDto> = emptyList(),
+    deliverySurcharge: Long = 1000L,
     drivers: List<DriverDto>,
     dispatches: List<DeliveryDispatchDto>,
     settlements: List<DriverSettlementDto>,
@@ -93,11 +99,25 @@ fun DeliveriesScreen(
     partnerMonthlyContracts: List<DriverContractDto>,
     isBusy: Boolean,
     onCreateDispatch: (driverId: Long, bot: Int, hielo: Int, paca: Int, bolsa6l: Int, notes: String) -> Unit,
-    onRegisterReturn: (dispatchId: Long, botFull: Int, botNewSold: Int, botEmpty: Int, hieloRet: Int, pacaRet: Int, bolsaRet: Int, notes: String) -> Unit,
+    onUpdateDispatch: (dispatchId: Long, bot: Int, hielo: Int, paca: Int, bolsa6l: Int, notes: String) -> Unit = { _, _, _, _, _, _ -> },
+    onRegisterReturn: (dispatchId: Long, botFull: Int, botNewSold: Int, botEmpty: Int, hieloRet: Int, pacaRet: Int, bolsaRet: Int, notes: String, customerFinalTotalOverride: Long?) -> Unit,
+    onUpdateReturn: (dispatchId: Long, botFull: Int, botNewSold: Int, botEmpty: Int, hieloRet: Int, pacaRet: Int, bolsaRet: Int, notes: String, customerFinalTotalOverride: Long?) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
     onSettleDriver: (driverId: Long, cashDelivered: Long, motoFeeOverride: Long?, notes: String) -> Unit,
     onCreateDriver: (name: String, doc: String, phone: String, plate: String, motoRate: Long?, createAccount: Boolean, username: String, password: String) -> Unit,
     onCreateAccountForDriver: (driverId: Long, username: String, password: String) -> Unit,
     onToggleDriverActive: (driverId: Long, active: Boolean) -> Unit,
+    onUpdateDriver: (
+        driverId: Long,
+        fullName: String,
+        documentNumber: String,
+        phone: String,
+        vehiclePlate: String,
+        motoRentalRate: Long?,
+        active: Boolean,
+        username: String?,
+        newPassword: String?
+    ) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
+    onDeleteDriver: (driverId: Long) -> Unit = {},
     onCreateContract: (driverId: Long, companyId: Long, voucher: String, quantities: Map<ContractProductCode, Int>, notes: String) -> Unit,
     onDeleteContract: (contractId: Long) -> Unit,
     onCreatePartnerCompany: (name: String, nit: String, contact: String, phone: String, address: String, notes: String) -> Unit,
@@ -108,65 +128,52 @@ fun DeliveriesScreen(
     val tabs = listOf("Salidas y Retornos", "Convenios", "Liquidación", "Empresas", "Domiciliarios")
 
     var returnTargetDispatch by remember { mutableStateOf<DeliveryDispatchDto?>(null) }
+    var editDispatchTarget by remember { mutableStateOf<DeliveryDispatchDto?>(null) }
+    var editReturnTarget by remember { mutableStateOf<DeliveryDispatchDto?>(null) }
 
     // Return Dialog
     returnTargetDispatch?.let { d ->
-        var botFull by remember { mutableStateOf("0") }
-        var botNew by remember { mutableStateOf("0") }
-        var botEmpty by remember { mutableStateOf(d.botellonesOut.toString()) }
-        var hieloRet by remember { mutableStateOf("0") }
-        var pacaRet by remember { mutableStateOf("0") }
-        var bolsaRet by remember { mutableStateOf("0") }
-        var retNotes by remember { mutableStateOf("") }
-
-        AlertDialog(
-            onDismissRequest = { returnTargetDispatch = null },
-            title = { Text("Retorno Viaje #${d.tripNumber} · ${d.driverName}") },
-            text = {
-                Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        "Salió: Bot=${d.botellonesOut}, Hielo=${d.hieloOut}, Pacas=${d.pacasOut}, 6L=${d.bolsas6lOut}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Slate600
-                    )
-                    if (d.botellonesOut > 0) {
-                        NumberInputField(botFull, { botFull = it }, "Botellones llenos devueltos (no vendidos)")
-                        NumberInputField(botNew, { botNew = it }, "Botellones nuevos vendidos (con envase)")
-                        NumberInputField(botEmpty, { botEmpty = it }, "Botellones vacíos devueltos")
-                    }
-                    if (d.hieloOut > 0) NumberInputField(hieloRet, { hieloRet = it }, "Hielo devuelto (no vendido)")
-                    if (d.pacasOut > 0) NumberInputField(pacaRet, { pacaRet = it }, "Pacas devueltas (no vendidas)")
-                    if (d.bolsas6lOut > 0) NumberInputField(bolsaRet, { bolsaRet = it }, "Bolsas 6L devueltas (no vendidas)")
-                    OutlinedTextField(retNotes, { retNotes = it }, label = { Text("Observaciones") }, modifier = Modifier.fillMaxWidth())
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onRegisterReturn(
-                            d.id,
-                            botFull.toIntOrNull() ?: 0,
-                            botNew.toIntOrNull() ?: 0,
-                            botEmpty.toIntOrNull() ?: 0,
-                            hieloRet.toIntOrNull() ?: 0,
-                            pacaRet.toIntOrNull() ?: 0,
-                            bolsaRet.toIntOrNull() ?: 0,
-                            retNotes
-                        )
-                        returnTargetDispatch = null
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = CyanPrimary)
-                ) {
-                    Text("Guardar Retorno")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { returnTargetDispatch = null }) { Text("Cancelar") }
+        DriverReturnTripDialog(
+            dispatch = d,
+            products = products,
+            deliverySurcharge = deliverySurcharge,
+            titleText = "Retorno Viaje #${d.tripNumber} · ${d.driverName}",
+            onDismiss = { returnTargetDispatch = null },
+            onConfirm = { botFull, botNewSold, botEmpty, hieloRet, pacaRet, bolsaRet, notes, customTotal ->
+                onRegisterReturn(d.id, botFull, botNewSold, botEmpty, hieloRet, pacaRet, bolsaRet, notes, customTotal)
+                returnTargetDispatch = null
             }
         )
+    }
+
+    // Edit Own Dispatch Dialog
+    editDispatchTarget?.let { d ->
+        EditDispatchDialog(
+            dispatch = d,
+            onDismiss = { editDispatchTarget = null },
+            onConfirm = { bot, hielo, paca, bolsa6l, notes ->
+                onUpdateDispatch(d.id, bot, hielo, paca, bolsa6l, notes)
+                editDispatchTarget = null
+            }
+        )
+    }
+
+    // Edit Own Return Dialog
+    editReturnTarget?.let { d ->
+        d.returnRecord?.let { existingRet ->
+            DriverReturnTripDialog(
+                dispatch = d,
+                products = products,
+                deliverySurcharge = deliverySurcharge,
+                existingReturn = existingRet,
+                titleText = "Editar Retorno Viaje #${d.tripNumber} · ${d.driverName}",
+                onDismiss = { editReturnTarget = null },
+                onConfirm = { botFull, botNewSold, botEmpty, hieloRet, pacaRet, bolsaRet, notes, customTotal ->
+                    onUpdateReturn(d.id, botFull, botNewSold, botEmpty, hieloRet, pacaRet, bolsaRet, notes, customTotal)
+                    editReturnTarget = null
+                }
+            )
+        }
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -199,13 +206,17 @@ fun DeliveriesScreen(
 
             when (selectedTab) {
                 0 -> DispatchesAndReturnsTab(
+                    currentUserId = user.id,
                     isJefe = isJefe,
                     dayClosed = dayClosed,
                     drivers = drivers.filter { it.active },
                     dispatches = dispatches,
+                    settlements = settlements,
                     isBusy = isBusy,
                     onCreateDispatch = onCreateDispatch,
-                    onOpenReturn = { returnTargetDispatch = it }
+                    onEditDispatch = { editDispatchTarget = it },
+                    onOpenReturn = { returnTargetDispatch = it },
+                    onEditReturn = { editReturnTarget = it }
                 )
                 1 -> DriverContractsTab(
                     isJefe = isJefe,
@@ -240,7 +251,9 @@ fun DeliveriesScreen(
                     isBusy = isBusy,
                     onCreateDriver = onCreateDriver,
                     onCreateAccountForDriver = onCreateAccountForDriver,
-                    onToggleDriverActive = onToggleDriverActive
+                    onToggleDriverActive = onToggleDriverActive,
+                    onUpdateDriver = onUpdateDriver,
+                    onDeleteDriver = onDeleteDriver
                 )
             }
         }
@@ -249,13 +262,17 @@ fun DeliveriesScreen(
 
 @Composable
 private fun DispatchesAndReturnsTab(
+    currentUserId: Long,
     isJefe: Boolean,
     dayClosed: Boolean,
     drivers: List<DriverDto>,
     dispatches: List<DeliveryDispatchDto>,
+    settlements: List<DriverSettlementDto>,
     isBusy: Boolean,
     onCreateDispatch: (Long, Int, Int, Int, Int, String) -> Unit,
-    onOpenReturn: (DeliveryDispatchDto) -> Unit
+    onEditDispatch: (DeliveryDispatchDto) -> Unit,
+    onOpenReturn: (DeliveryDispatchDto) -> Unit,
+    onEditReturn: (DeliveryDispatchDto) -> Unit
 ) {
     var selectedDriverId by remember(drivers) { mutableStateOf(drivers.firstOrNull()?.id) }
     var botStr by remember { mutableStateOf("") }
@@ -336,15 +353,29 @@ private fun DispatchesAndReturnsTab(
         if (dispatches.isEmpty()) {
             Text("No hay viajes registrados para esta fecha.", style = MaterialTheme.typography.bodySmall, color = Slate600)
         } else {
+            val settledDriverIds = settlements.filter { it.settled }.map { it.driverId }.toSet()
             dispatches.forEachIndexed { idx, d ->
                 if (idx > 0) HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                val isOwnRecord = d.recordedBy == currentUserId && !d.createdByDriver
+                val isDriverSettled = d.driverId in settledDriverIds
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("${d.driverName} · Viaje #${d.tripNumber}", style = MaterialTheme.typography.titleSmall, color = IndigoNavy)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("${d.driverName} · Viaje #${d.tripNumber}", style = MaterialTheme.typography.titleSmall, color = IndigoNavy)
+                            Text(
+                                text = when {
+                                    d.createdByDriver -> "Registrado por domiciliario (${d.recordedByName}) · Protegido"
+                                    isOwnRecord -> "Registrado por mi cuenta (${d.recordedByName})"
+                                    else -> "Registrado por ${d.recordedByName}"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (d.createdByDriver) CyanDark else Slate600
+                            )
+                        }
                         StatusBadge(
                             text = if (d.returnRecord != null) "RETORNADO" else "EN RUTA",
                             tone = if (d.returnRecord != null) BadgeTone.SUCCESS else BadgeTone.WARNING
@@ -355,6 +386,9 @@ private fun DispatchesAndReturnsTab(
                         style = MaterialTheme.typography.bodySmall,
                         color = Slate600
                     )
+                    if (d.notes.isNotBlank()) {
+                        Text("Nota: ${d.notes}", style = MaterialTheme.typography.labelSmall, color = Slate600)
+                    }
                     if (d.returnRecord != null) {
                         val r = d.returnRecord
                         Text(
@@ -362,15 +396,60 @@ private fun DispatchesAndReturnsTab(
                             style = MaterialTheme.typography.bodySmall,
                             color = EmeraldOk
                         )
+                        KeyValueRow("Valor final al cliente", Formatters.formatCOP(r.publicTotal), CyanDark)
                         KeyValueRow("Empresa a cobrar (tarifa pref.)", Formatters.formatCOP(r.companyTotal), IndigoNavy)
-                        KeyValueRow("Margen domiciliario", Formatters.formatCOP(r.driverMargin), CyanDark)
+                        KeyValueRow("Ganancia domiciliario", Formatters.formatCOP(r.driverMargin), EmeraldOk, bold = true)
+                        if (!isJefe && !dayClosed && !d.createdByDriver && !r.createdByDriver && r.recordedBy == currentUserId && !isDriverSettled) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            OutlinedButton(
+                                onClick = { onEditReturn(d) },
+                                enabled = !isBusy,
+                                modifier = Modifier.fillMaxWidth().testTag("admin_edit_return_btn_${d.id}")
+                            ) {
+                                Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Editar Retorno Viaje #${d.tripNumber}")
+                            }
+                        }
                     } else if (!isJefe && !dayClosed) {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        OutlinedButton(
-                            onClick = { onOpenReturn(d) },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("Registrar Retorno Viaje #${d.tripNumber}")
+                        if (d.createdByDriver) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(top = 4.dp)
+                            ) {
+                                Icon(Icons.Default.Lock, contentDescription = "Registro protegido", tint = Slate600, modifier = Modifier.size(15.dp))
+                                Text(
+                                    "Salida creada por el domiciliario: el Administrador no puede modificar ni cerrar este viaje.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Slate600
+                                )
+                            }
+                        } else {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (isOwnRecord) {
+                                    OutlinedButton(
+                                        onClick = { onEditDispatch(d) },
+                                        enabled = !isBusy,
+                                        modifier = Modifier.weight(1f).testTag("admin_edit_dispatch_btn_${d.id}")
+                                    ) {
+                                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Editar Salida")
+                                    }
+                                }
+                                OutlinedButton(
+                                    onClick = { onOpenReturn(d) },
+                                    enabled = !isBusy,
+                                    modifier = Modifier.weight(1f).testTag("admin_register_return_btn_${d.id}")
+                                ) {
+                                    Text("Retorno #${d.tripNumber}")
+                                }
+                            }
                         }
                     }
                 }
@@ -581,19 +660,56 @@ private fun DriversManagementTab(
     isBusy: Boolean,
     onCreateDriver: (String, String, String, String, Long?, Boolean, String, String) -> Unit,
     onCreateAccountForDriver: (Long, String, String) -> Unit,
-    onToggleDriverActive: (Long, Boolean) -> Unit
+    onToggleDriverActive: (Long, Boolean) -> Unit,
+    onUpdateDriver: (Long, String, String, String, String, Long?, Boolean, String?, String?) -> Unit,
+    onDeleteDriver: (Long) -> Unit
 ) {
     var name by remember { mutableStateOf("") }
     var doc by remember { mutableStateOf("") }
     var phone by remember { mutableStateOf("") }
     var plate by remember { mutableStateOf("") }
     var motoRate by remember { mutableStateOf("") }
-    var createAccount by remember { mutableStateOf(true) }
+    var createAccount by remember(isJefe) { mutableStateOf(isJefe) }
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
 
     var accountDialogDriver by remember { mutableStateOf<DriverDto?>(null) }
+    var detailDialogDriver by remember { mutableStateOf<DriverDto?>(null) }
+    var editDialogDriver by remember { mutableStateOf<DriverDto?>(null) }
+    var deleteDialogDriver by remember { mutableStateOf<DriverDto?>(null) }
+
+    detailDialogDriver?.let { target ->
+        DriverDetailDialog(
+            driver = target,
+            showAccountInfo = isJefe,
+            onDismiss = { detailDialogDriver = null }
+        )
+    }
+
+    editDialogDriver?.let { target ->
+        EditDriverDialog(
+            driver = target,
+            onDismiss = { editDialogDriver = null },
+            onSave = { fName, dDoc, ph, pl, mRate, act, usr, pass ->
+                onUpdateDriver(target.id, fName, dDoc, ph, pl, mRate, act, usr, pass)
+                editDialogDriver = null
+            }
+        )
+    }
+
+    deleteDialogDriver?.let { target ->
+        DeleteAccountConfirmDialog(
+            title = "Eliminar Domiciliario",
+            accountName = target.fullName + (target.linkedUsername?.let { " (@$it)" } ?: ""),
+            detailText = "Se eliminará la cuenta de acceso del domiciliario. Si ya tiene viajes registrados, su historial operativo quedará archivado sin acceso.",
+            onDismiss = { deleteDialogDriver = null },
+            onConfirm = {
+                onDeleteDriver(target.id)
+                deleteDialogDriver = null
+            }
+        )
+    }
 
     accountDialogDriver?.let { target ->
         val suggested = remember(target.id) {
@@ -682,60 +798,63 @@ private fun DriversManagementTab(
             OutlinedTextField(plate, { plate = it }, label = { Text("Placa Moto") }, modifier = Modifier.weight(1f))
             NumberInputField(motoRate, { motoRate = it }, "Alquiler moto (opcional)", modifier = Modifier.weight(1f))
         }
-        Spacer(modifier = Modifier.height(10.dp))
-        HorizontalDivider()
-        Spacer(modifier = Modifier.height(6.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Crear cuenta de acceso", style = MaterialTheme.typography.titleSmall, color = IndigoNavy)
-                Text("Permite iniciar sesión con rol Domiciliario", style = MaterialTheme.typography.bodySmall, color = Slate600)
+        if (isJefe) {
+            Spacer(modifier = Modifier.height(10.dp))
+            HorizontalDivider()
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Crear cuenta de acceso", style = MaterialTheme.typography.titleSmall, color = IndigoNavy)
+                    Text("Permite iniciar sesión con rol Domiciliario", style = MaterialTheme.typography.bodySmall, color = Slate600)
+                }
+                Switch(
+                    checked = createAccount,
+                    onCheckedChange = { createAccount = it },
+                    modifier = Modifier.testTag("driver_create_account_switch")
+                )
             }
-            Switch(
-                checked = createAccount,
-                onCheckedChange = { createAccount = it },
-                modifier = Modifier.testTag("driver_create_account_switch")
-            )
-        }
-        if (createAccount) {
-            Spacer(modifier = Modifier.height(6.dp))
-            OutlinedTextField(
-                value = username,
-                onValueChange = { username = it },
-                label = { Text("Usuario de acceso (ej: carlos.moto)") },
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("driver_username_input")
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            OutlinedTextField(
-                value = password,
-                onValueChange = { password = it },
-                label = { Text("Contraseña inicial (mín. 8 caracteres)") },
-                visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                trailingIcon = {
-                    IconButton(onClick = { showPassword = !showPassword }) {
-                        Icon(
-                            imageVector = if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                            contentDescription = "Mostrar contraseña"
-                        )
-                    }
-                },
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("driver_password_input")
-            )
+            if (createAccount) {
+                Spacer(modifier = Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = username,
+                    onValueChange = { username = it },
+                    label = { Text("Usuario de acceso (ej: carlos.moto)") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("driver_username_input")
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    label = { Text("Contraseña inicial (mín. 8 caracteres)") },
+                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showPassword = !showPassword }) {
+                            Icon(
+                                imageVector = if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = "Mostrar contraseña"
+                            )
+                        }
+                    },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("driver_password_input")
+                )
+            }
         }
         Spacer(modifier = Modifier.height(10.dp))
-        val accountInputsValid = !createAccount || (username.trim().length >= 3 && password.length >= 8)
+        val effectiveCreateAccount = isJefe && createAccount
+        val accountInputsValid = !effectiveCreateAccount || (username.trim().length >= 3 && password.length >= 8)
         Button(
             onClick = {
-                onCreateDriver(name, doc, phone, plate, motoRate.toLongOrNull(), createAccount, username, password)
+                onCreateDriver(name, doc, phone, plate, motoRate.toLongOrNull(), effectiveCreateAccount, username, password)
                 name = ""
                 doc = ""
                 phone = ""
@@ -748,7 +867,7 @@ private fun DriversManagementTab(
             colors = ButtonDefaults.buttonColors(containerColor = CyanPrimary),
             modifier = Modifier.fillMaxWidth().height(48.dp).testTag("save_driver_button")
         ) {
-            Text(if (createAccount) "Guardar Domiciliario y Cuenta" else "Guardar Domiciliario", fontWeight = FontWeight.Bold)
+            Text(if (effectiveCreateAccount) "Guardar Domiciliario y Cuenta" else "Guardar Domiciliario", fontWeight = FontWeight.Bold)
         }
     }
 
@@ -770,29 +889,48 @@ private fun DriversManagementTab(
                             Text(d.fullName, style = MaterialTheme.typography.titleSmall, color = IndigoNavy)
                             Text("Placa: ${d.vehiclePlate.ifBlank { "N/A" }} · Tel: ${d.phone.ifBlank { "-" }}", style = MaterialTheme.typography.bodySmall, color = Slate600)
                         }
-                        Switch(
-                            checked = d.active,
-                            onCheckedChange = { onToggleDriverActive(d.id, it) }
+                        StatusBadge(
+                            text = if (d.active) "ACTIVO" else "DESACTIVADO",
+                            tone = if (d.active) BadgeTone.SUCCESS else BadgeTone.ERROR
                         )
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (d.linkedUsername != null) {
-                            StatusBadge(text = "Cuenta: @${d.linkedUsername}", tone = BadgeTone.SUCCESS)
-                        } else {
-                            StatusBadge(text = "Sin cuenta de acceso", tone = BadgeTone.NEUTRAL)
-                            OutlinedButton(
-                                onClick = { accountDialogDriver = d },
-                                enabled = !isBusy,
-                                modifier = Modifier.testTag("create_driver_account_btn_${d.id}")
-                            ) {
-                                Icon(Icons.Default.PersonAdd, contentDescription = null)
-                                Spacer(modifier = Modifier.padding(horizontal = 3.dp))
-                                Text("Crear Cuenta")
+                    if (isJefe) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (d.linkedUsername != null) {
+                                StatusBadge(text = "Cuenta: @${d.linkedUsername}", tone = BadgeTone.SUCCESS)
+                            } else {
+                                StatusBadge(text = "Sin cuenta de acceso", tone = BadgeTone.NEUTRAL)
+                                OutlinedButton(
+                                    onClick = { accountDialogDriver = d },
+                                    enabled = !isBusy,
+                                    modifier = Modifier.testTag("create_driver_account_btn_${d.id}")
+                                ) {
+                                    Icon(Icons.Default.PersonAdd, contentDescription = null)
+                                    Spacer(modifier = Modifier.padding(horizontal = 3.dp))
+                                    Text("Crear Cuenta")
+                                }
                             }
+                        }
+                        AccountActionButtonsRow(
+                            accountActive = d.active,
+                            canDeactivateOrDelete = true,
+                            isBusy = isBusy,
+                            testPrefix = "driver_${d.id}",
+                            onView = { detailDialogDriver = d },
+                            onEdit = { editDialogDriver = d },
+                            onToggleActive = { onToggleDriverActive(d.id, !d.active) },
+                            onDelete = { deleteDialogDriver = d }
+                        )
+                    } else {
+                        OutlinedButton(
+                            onClick = { detailDialogDriver = d },
+                            modifier = Modifier.testTag("driver_${d.id}_basic_info_btn")
+                        ) {
+                            Text("Ver info básica")
                         }
                     }
                 }

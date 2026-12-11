@@ -19,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Inventory2
@@ -50,6 +51,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.model.AuthUser
+import com.example.model.ClientOrderDto
 import com.example.model.DashboardDto
 import com.example.ui.components.AguaCard
 import com.example.ui.components.BadgeTone
@@ -80,9 +82,11 @@ internal fun DomiciliarioDashboard(
     dashboard: DashboardDto,
     isBusy: Boolean,
     onAcceptClientOrder: (orderId: Long) -> Unit,
-    onMarkClientOrderDelivered: (orderId: Long) -> Unit,
+    onMarkClientOrderDelivered: (orderId: Long, paidAmount: Long, paymentNote: String) -> Unit,
     onCreateSelfDispatch: (bot: Int, hielo: Int, paca: Int, bolsa6l: Int, notes: String) -> Unit = { _, _, _, _, _ -> },
-    onRegisterOwnReturn: (dispatchId: Long, botFull: Int, botNewSold: Int, botEmpty: Int, hieloRet: Int, pacaRet: Int, bolsaRet: Int, notes: String) -> Unit = { _, _, _, _, _, _, _, _ -> }
+    onUpdateOwnDispatch: (dispatchId: Long, bot: Int, hielo: Int, paca: Int, bolsa6l: Int, notes: String) -> Unit = { _, _, _, _, _, _ -> },
+    onRegisterOwnReturn: (dispatchId: Long, botFull: Int, botNewSold: Int, botEmpty: Int, hieloRet: Int, pacaRet: Int, bolsaRet: Int, notes: String, customerFinalTotalOverride: Long?) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
+    onUpdateOwnReturn: (dispatchId: Long, botFull: Int, botNewSold: Int, botEmpty: Int, hieloRet: Int, pacaRet: Int, bolsaRet: Int, notes: String, customerFinalTotalOverride: Long?) -> Unit = { _, _, _, _, _, _, _, _, _ -> }
 ) {
     val portal = dashboard.driverPortalSummary!!
     val driver = portal.driver
@@ -93,16 +97,68 @@ internal fun DomiciliarioDashboard(
     var driverLat by remember { mutableStateOf<Double?>(null) }
     var driverLng by remember { mutableStateOf<Double?>(null) }
     var returnTargetDispatch by remember { mutableStateOf<com.example.model.DeliveryDispatchDto?>(null) }
+    var editOwnDispatchTarget by remember { mutableStateOf<com.example.model.DeliveryDispatchDto?>(null) }
+    var editOwnReturnTarget by remember { mutableStateOf<com.example.model.DeliveryDispatchDto?>(null) }
+    var deliverPaymentTarget by remember { mutableStateOf<ClientOrderDto?>(null) }
+    var deliveryInfoOrderTarget by remember { mutableStateOf<ClientOrderDto?>(null) }
+
+    deliveryInfoOrderTarget?.let { order ->
+        OrderDeliveryInfoDialog(
+            order = order,
+            onDismiss = { deliveryInfoOrderTarget = null }
+        )
+    }
+
+    deliverPaymentTarget?.let { order ->
+        ConfirmOrderDeliveryPaymentDialog(
+            order = order,
+            products = dashboard.products,
+            onDismiss = { deliverPaymentTarget = null },
+            onConfirm = { paidAmount, paymentNote ->
+                onMarkClientOrderDelivered(order.id, paidAmount, paymentNote)
+                deliverPaymentTarget = null
+            }
+        )
+    }
 
     returnTargetDispatch?.let { d ->
         DriverReturnTripDialog(
             dispatch = d,
+            products = dashboard.products,
+            deliverySurcharge = dashboard.botellonDeliverySurcharge,
             onDismiss = { returnTargetDispatch = null },
-            onConfirm = { botFull, botNewSold, botEmpty, hieloRet, pacaRet, bolsaRet, notes ->
-                onRegisterOwnReturn(d.id, botFull, botNewSold, botEmpty, hieloRet, pacaRet, bolsaRet, notes)
+            onConfirm = { botFull, botNewSold, botEmpty, hieloRet, pacaRet, bolsaRet, notes, customerFinalTotal ->
+                onRegisterOwnReturn(d.id, botFull, botNewSold, botEmpty, hieloRet, pacaRet, bolsaRet, notes, customerFinalTotal)
                 returnTargetDispatch = null
             }
         )
+    }
+
+    editOwnDispatchTarget?.let { d ->
+        EditDispatchDialog(
+            dispatch = d,
+            onDismiss = { editOwnDispatchTarget = null },
+            onConfirm = { bot, hielo, paca, bolsa6l, notes ->
+                onUpdateOwnDispatch(d.id, bot, hielo, paca, bolsa6l, notes)
+                editOwnDispatchTarget = null
+            }
+        )
+    }
+
+    editOwnReturnTarget?.let { d ->
+        d.returnRecord?.let { existingRet ->
+            DriverReturnTripDialog(
+                dispatch = d,
+                products = dashboard.products,
+                deliverySurcharge = dashboard.botellonDeliverySurcharge,
+                existingReturn = existingRet,
+                onDismiss = { editOwnReturnTarget = null },
+                onConfirm = { botFull, botNewSold, botEmpty, hieloRet, pacaRet, bolsaRet, notes, customerFinalTotal ->
+                    onUpdateOwnReturn(d.id, botFull, botNewSold, botEmpty, hieloRet, pacaRet, bolsaRet, notes, customerFinalTotal)
+                    editOwnReturnTarget = null
+                }
+            )
+        }
     }
 
     fun refreshDriverGps() {
@@ -259,15 +315,24 @@ internal fun DomiciliarioDashboard(
                                     Text("Llamar ${o.contactPhone}")
                                 }
                                 Button(
-                                    onClick = { onMarkClientOrderDelivered(o.id) },
+                                    onClick = { deliverPaymentTarget = o },
                                     enabled = !isBusy,
                                     colors = ButtonDefaults.buttonColors(containerColor = EmeraldOk),
                                     modifier = Modifier.weight(1f).testTag("driver_deliver_order_btn_${o.id}")
                                 ) {
                                     Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Entregado", fontWeight = FontWeight.Bold)
+                                    Text("Entregar y Cobrar", fontWeight = FontWeight.Bold)
                                 }
+                            }
+
+                            OutlinedButton(
+                                onClick = { deliveryInfoOrderTarget = o },
+                                modifier = Modifier.fillMaxWidth().testTag("driver_order_info_btn_${o.id}")
+                            ) {
+                                Icon(Icons.Default.Info, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Ver info básica de entrega")
                             }
 
                             DriverRouteMapCard(
@@ -289,6 +354,7 @@ internal fun DomiciliarioDashboard(
             if (!portal.dayClosed && driver.active) {
                 DriverSelfDispatchCard(
                     products = dashboard.products,
+                    deliverySurcharge = dashboard.botellonDeliverySurcharge,
                     isBusy = isBusy,
                     onCreateSelfDispatch = onCreateSelfDispatch
                 )
@@ -342,15 +408,23 @@ internal fun DomiciliarioDashboard(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     MonoMoneyText("Cobrar: ${Formatters.formatCOP(o.totalAmount)}", IndigoNavy)
-                                    Button(
-                                        onClick = { onAcceptClientOrder(o.id) },
-                                        enabled = !isBusy,
-                                        colors = ButtonDefaults.buttonColors(containerColor = CyanPrimary),
-                                        modifier = Modifier.testTag("accept_client_order_btn_${o.id}")
-                                    ) {
-                                        Icon(Icons.Default.LocationOn, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Aceptar Pedido", fontWeight = FontWeight.Bold)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        OutlinedButton(
+                                            onClick = { deliveryInfoOrderTarget = o },
+                                            modifier = Modifier.testTag("driver_available_order_info_btn_${o.id}")
+                                        ) {
+                                            Text("Info")
+                                        }
+                                        Button(
+                                            onClick = { onAcceptClientOrder(o.id) },
+                                            enabled = !isBusy,
+                                            colors = ButtonDefaults.buttonColors(containerColor = CyanPrimary),
+                                            modifier = Modifier.testTag("accept_client_order_btn_${o.id}")
+                                        ) {
+                                            Icon(Icons.Default.LocationOn, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("Aceptar Pedido", fontWeight = FontWeight.Bold)
+                                        }
                                     }
                                 }
                             }
@@ -373,8 +447,22 @@ internal fun DomiciliarioDashboard(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("#${o.id} · ${o.customerName}", style = MaterialTheme.typography.titleSmall, color = IndigoNavy)
                                 Text(o.deliveryAddress, style = MaterialTheme.typography.bodySmall, color = Slate600)
+                                Text(
+                                    text = "Pagado: ${Formatters.formatCOP(o.paidAmount ?: o.totalAmount)} · Ganancia: +${Formatters.formatCOP(o.driverProfit)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = EmeraldOk,
+                                    fontWeight = FontWeight.SemiBold
+                                )
                             }
-                            MonoMoneyText(Formatters.formatCOP(o.totalAmount), EmeraldOk)
+                            Column(horizontalAlignment = Alignment.End) {
+                                MonoMoneyText(Formatters.formatCOP(o.paidAmount ?: o.totalAmount), IndigoNavy)
+                                Text(
+                                    text = "+${Formatters.formatCOP(o.driverProfit)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = EmeraldOk,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
                     }
                 }
@@ -390,8 +478,12 @@ internal fun DomiciliarioDashboard(
                 )
                 KpiCard(
                     label = "Mi Ganancia Neta",
-                    value = Formatters.formatCOP(settlement?.driverGrossMargin ?: 0L),
-                    caption = "Margen ventas + comisiones",
+                    value = Formatters.formatCOP(portal.liveNetProfit),
+                    caption = if (portal.paidDeliveriesCount > 0) {
+                        "${portal.paidDeliveriesCount} ent. pagadas (${Formatters.formatCOP(portal.paidDeliveriesProfit)}) + viajes"
+                    } else {
+                        "Entregas pagadas + viajes y comisiones"
+                    },
                     accentColor = EmeraldOk,
                     icon = Icons.Default.TrendingUp,
                     modifier = Modifier.weight(1f)
@@ -410,9 +502,21 @@ internal fun DomiciliarioDashboard(
                     }
                 )
                 Spacer(modifier = Modifier.height(8.dp))
-                if (settlement == null || settlement.tripsCount == 0) {
-                    Text("No tiene salidas ni liquidación registradas para esta fecha.", style = MaterialTheme.typography.bodySmall, color = Slate600)
+                if (settlement == null || (settlement.tripsCount == 0 && settlement.paidDeliveriesCount == 0)) {
+                    Text("No tiene salidas, entregas pagadas ni liquidación registradas para esta fecha.", style = MaterialTheme.typography.bodySmall, color = Slate600)
                 } else {
+                    if (settlement.paidDeliveriesCount > 0) {
+                        KeyValueRow(
+                            "Entregas pagadas hoy (${settlement.paidDeliveriesCount})",
+                            Formatters.formatCOP(settlement.paidDeliveriesPublicTotal),
+                            CyanDark
+                        )
+                        KeyValueRow(
+                            "Ganancia entregas pagadas",
+                            Formatters.formatCOP(settlement.paidDeliveriesProfit),
+                            EmeraldOk
+                        )
+                    }
                     KeyValueRow("Viajes realizados / Pendientes", "${settlement.tripsCount} / ${settlement.pendingReturnsCount}")
                     KeyValueRow("Productos regulares empresa", Formatters.formatCOP(settlement.regularProductsDue))
                     if (settlement.contractsCount > 0) {
@@ -422,7 +526,7 @@ internal fun DomiciliarioDashboard(
                     KeyValueRow("(+) Alquiler moto", Formatters.formatCOP(settlement.motoRentalFee))
                     HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
                     KeyValueRow("Total a entregar hoy", Formatters.formatCOP(settlement.totalDueToCompany), IndigoNavy, bold = true)
-                    KeyValueRow("Mi ganancia neta", Formatters.formatCOP(settlement.driverGrossMargin), EmeraldOk, bold = true)
+                    KeyValueRow("Mi ganancia neta", Formatters.formatCOP(portal.liveNetProfit), EmeraldOk, bold = true)
                     if (settlement.settled) {
                         KeyValueRow("Efectivo entregado", Formatters.formatCOP(settlement.cashDelivered), EmeraldOk)
                         KeyValueRow("Diferencia pendiente", Formatters.formatCOP(settlement.pendingDifference), if (settlement.pendingDifference == 0L) EmeraldOk else RoseError)
@@ -465,18 +569,51 @@ internal fun DomiciliarioDashboard(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = EmeraldOk
                                 )
+                                KeyValueRow("Cobrado al cliente", Formatters.formatCOP(r.publicTotal), CyanDark)
                                 KeyValueRow("Empresa a cobrar", Formatters.formatCOP(r.companyTotal), IndigoNavy)
-                                KeyValueRow("Margen viaje", Formatters.formatCOP(r.driverMargin), CyanDark)
+                                KeyValueRow("Mi ganancia viaje", Formatters.formatCOP(r.driverMargin), EmeraldOk, bold = true)
+                                if (!portal.dayClosed && settlement?.settled != true && r.recordedBy == user.id) {
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    OutlinedButton(
+                                        onClick = { editOwnReturnTarget = d },
+                                        enabled = !isBusy,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("driver_edit_return_btn_${d.id}")
+                                    ) {
+                                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Editar Retorno Viaje #${d.tripNumber}")
+                                    }
+                                }
                             } else if (!portal.dayClosed) {
                                 Spacer(modifier = Modifier.height(4.dp))
-                                OutlinedButton(
-                                    onClick = { returnTargetDispatch = d },
-                                    enabled = !isBusy,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("driver_return_trip_btn_${d.id}")
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Text("Registrar Retorno Viaje #${d.tripNumber}")
+                                    if (d.recordedBy == user.id) {
+                                        OutlinedButton(
+                                            onClick = { editOwnDispatchTarget = d },
+                                            enabled = !isBusy,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("driver_edit_dispatch_btn_${d.id}")
+                                        ) {
+                                            Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Editar Salida")
+                                        }
+                                    }
+                                    OutlinedButton(
+                                        onClick = { returnTargetDispatch = d },
+                                        enabled = !isBusy,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("driver_return_trip_btn_${d.id}")
+                                    ) {
+                                        Text("Retorno #${d.tripNumber}")
+                                    }
                                 }
                             }
                         }
@@ -514,8 +651,14 @@ internal fun DomiciliarioDashboard(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(prod.name, style = MaterialTheme.typography.titleSmall, color = IndigoNavy)
+                        val customerText = if (prod.code == com.example.model.ProductCode.BOTELLON_AGUA) {
+                            val totalWithDelivery = (prod.publicPrice ?: 5000L) + dashboard.botellonDeliverySurcharge
+                            "Cliente: ${Formatters.formatCOP(totalWithDelivery)} (incl. ${Formatters.formatCOP(dashboard.botellonDeliverySurcharge)} domic.)"
+                        } else {
+                            "Cliente: ${Formatters.formatCOP(prod.publicPrice)}"
+                        }
                         Text(
-                            text = "Público: ${Formatters.formatCOP(prod.publicPrice)} · Domic.: ${Formatters.formatCOP(prod.preferentialPrice)}",
+                            text = "$customerText · Empresa: ${Formatters.formatCOP(prod.preferentialPrice)}",
                             style = MaterialTheme.typography.bodySmall,
                             color = Slate600
                         )

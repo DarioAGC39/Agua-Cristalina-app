@@ -14,14 +14,15 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
-import androidx.work.ExistingPeriodicWorkPolicy
-import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import com.example.MainActivity
 import com.example.R
 import java.util.Calendar
 import java.util.TimeZone
 import java.util.concurrent.TimeUnit
+import kotlin.random.Random
 
 data class PlayfulReminderMessage(
     val title: String,
@@ -33,16 +34,21 @@ object HydrationNotificationHelper {
     const val CHANNEL_ID = "agua_cristalina_reminders"
     private const val CHANNEL_NAME = "Recordatorios Agua Cristalina"
     private const val CHANNEL_DESC = "Mensajes amigables para pedir agua, hielo y mantenerte hidratado"
-    private const val WORK_NAME = "agua_cristalina_periodic_reminder"
+    private const val LEGACY_PERIODIC_WORK_NAME = "agua_cristalina_periodic_reminder"
+    private const val RANDOM_WORK_NAME = "agua_cristalina_random_reminder"
 
     private const val PREFS_NAME = "agua_notifications_prefs"
-    private const val KEY_ENABLED = "reminders_enabled"
-    private const val KEY_INTERVAL_HOURS = "reminders_interval_hours"
     private const val KEY_LAST_INDEX = "reminders_last_index"
     private const val KEY_ASKED_PERMISSION = "reminders_asked_permission"
     private const val KEY_TOTAL_SENT = "reminders_total_sent"
+    private const val KEY_LAST_SENT_DATE = "reminders_last_sent_date"
+    private const val KEY_SENT_TODAY_COUNT = "reminders_sent_today_count"
+    private const val KEY_LAST_SENT_MILLIS = "reminders_last_sent_millis"
 
-    val AVAILABLE_INTERVALS_HOURS = listOf(6L, 12L, 24L)
+    private const val MAX_NOTIFICATIONS_PER_DAY = 4
+    private const val MIN_GAP_MILLIS = 2L * 60L * 60L * 1000L
+    private const val DAY_START_HOUR = 8
+    private const val DAY_END_HOUR = 21
 
     val MESSAGES: List<PlayfulReminderMessage> = listOf(
         PlayfulReminderMessage(
@@ -110,26 +116,21 @@ object HydrationNotificationHelper {
     private fun prefs(context: Context) =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    fun isEnabled(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_ENABLED, true)
+    private fun bogotaZone(): TimeZone = TimeZone.getTimeZone("America/Bogota")
 
-    fun setEnabled(context: Context, enabled: Boolean) {
-        prefs(context).edit().putBoolean(KEY_ENABLED, enabled).apply()
-        if (enabled) {
-            scheduleReminders(context, forceUpdate = true)
-        } else {
-            cancelReminders(context)
-        }
+    private fun todayColombiaKey(cal: Calendar = Calendar.getInstance(bogotaZone())): String {
+        val year = cal.get(Calendar.YEAR)
+        val month = cal.get(Calendar.MONTH) + 1
+        val day = cal.get(Calendar.DAY_OF_MONTH)
+        return "%04d-%02d-%02d".format(year, month, day)
     }
 
-    fun getIntervalHours(context: Context): Long =
-        prefs(context).getLong(KEY_INTERVAL_HOURS, 6L).coerceIn(1L, 48L)
-
-    fun setIntervalHours(context: Context, hours: Long) {
-        val clean = hours.coerceIn(1L, 48L)
-        prefs(context).edit().putLong(KEY_INTERVAL_HOURS, clean).apply()
-        if (isEnabled(context)) {
-            scheduleReminders(context, clean, forceUpdate = true)
+    private fun getSentTodayCount(context: Context, todayKey: String = todayColombiaKey()): Int {
+        val p = prefs(context)
+        return if (p.getString(KEY_LAST_SENT_DATE, null) == todayKey) {
+            p.getInt(KEY_SENT_TODAY_COUNT, 0)
+        } else {
+            0
         }
     }
 
@@ -164,46 +165,102 @@ object HydrationNotificationHelper {
         }
     }
 
-    fun scheduleReminders(
+    fun scheduleNextRandomReminder(
         context: Context,
-        intervalHours: Long = getIntervalHours(context),
-        forceUpdate: Boolean = false
+        forceReschedule: Boolean = false
     ) {
-        if (!isEnabled(context)) {
-            cancelReminders(context)
-            return
-        }
-        val cleanHours = intervalHours.coerceAtLeast(1L)
-        val request = PeriodicWorkRequestBuilder<AguaReminderWorker>(cleanHours, TimeUnit.HOURS)
-            .setInitialDelay(cleanHours, TimeUnit.HOURS)
-            .addTag(WORK_NAME)
+        val wm = WorkManager.getInstance(context)
+        wm.cancelUniqueWork(LEGACY_PERIODIC_WORK_NAME)
+
+        val delayMillis = computeNextRandomDelayMillis(context)
+        val request = OneTimeWorkRequestBuilder<AguaReminderWorker>()
+            .setInitialDelay(delayMillis, TimeUnit.MILLISECONDS)
+            .addTag(RANDOM_WORK_NAME)
             .build()
 
-        val policy = if (forceUpdate) {
-            ExistingPeriodicWorkPolicy.UPDATE
+        val policy = if (forceReschedule) {
+            ExistingWorkPolicy.REPLACE
         } else {
-            ExistingPeriodicWorkPolicy.KEEP
+            ExistingWorkPolicy.KEEP
         }
-        WorkManager.getInstance(context).enqueueUniquePeriodicWork(WORK_NAME, policy, request)
+        wm.enqueueUniqueWork(RANDOM_WORK_NAME, policy, request)
     }
 
-    fun cancelReminders(context: Context) {
-        WorkManager.getInstance(context).cancelUniqueWork(WORK_NAME)
+    private fun computeNextRandomDelayMillis(context: Context): Long {
+        val tz = bogotaZone()
+        val nowCal = Calendar.getInstance(tz)
+        val nowMillis = nowCal.timeInMillis
+        val todayKey = todayColombiaKey(nowCal)
+        val sentToday = getSentTodayCount(context, todayKey)
+        val lastSentMillis = prefs(context).getLong(KEY_LAST_SENT_MILLIS, 0L)
+        val currentHour = nowCal.get(Calendar.HOUR_OF_DAY)
+
+        val targetCal = (nowCal.clone() as Calendar)
+        val pushToTomorrow =
+            sentToday >= MAX_NOTIFICATIONS_PER_DAY ||
+                (sentToday == 3 && (currentHour >= 18 || Random.nextBoolean())) ||
+                currentHour >= DAY_END_HOUR
+
+        if (pushToTomorrow) {
+            targetCal.add(Calendar.DAY_OF_YEAR, 1)
+            targetCal.set(Calendar.HOUR_OF_DAY, Random.nextInt(DAY_START_HOUR, 11))
+            targetCal.set(Calendar.MINUTE, Random.nextInt(5, 55))
+            targetCal.set(Calendar.SECOND, Random.nextInt(0, 59))
+        } else {
+            val randomMinutes = if (lastSentMillis == 0L) {
+                Random.nextLong(60L, 180L)
+            } else {
+                Random.nextLong(150L, 270L)
+            }
+            targetCal.timeInMillis = maxOf(
+                nowMillis + TimeUnit.MINUTES.toMillis(randomMinutes),
+                lastSentMillis + MIN_GAP_MILLIS + TimeUnit.MINUTES.toMillis(Random.nextLong(15L, 75L))
+            )
+
+            val targetHour = targetCal.get(Calendar.HOUR_OF_DAY)
+            if (targetHour < DAY_START_HOUR) {
+                targetCal.set(Calendar.HOUR_OF_DAY, Random.nextInt(DAY_START_HOUR, 11))
+                targetCal.set(Calendar.MINUTE, Random.nextInt(5, 55))
+            } else if (targetHour >= DAY_END_HOUR) {
+                targetCal.add(Calendar.DAY_OF_YEAR, 1)
+                targetCal.set(Calendar.HOUR_OF_DAY, Random.nextInt(DAY_START_HOUR, 11))
+                targetCal.set(Calendar.MINUTE, Random.nextInt(5, 55))
+            }
+        }
+
+        val minSafeDelay = TimeUnit.MINUTES.toMillis(60L)
+        return (targetCal.timeInMillis - nowMillis).coerceAtLeast(minSafeDelay)
     }
 
     fun isDaytimeInColombia(): Boolean {
-        val cal = Calendar.getInstance(TimeZone.getTimeZone("America/Bogota"))
+        val cal = Calendar.getInstance(bogotaZone())
         val hour = cal.get(Calendar.HOUR_OF_DAY)
-        return hour in 7..21
+        return hour in DAY_START_HOUR until DAY_END_HOUR
+    }
+
+    fun canSendRandomNotificationNow(context: Context): Boolean {
+        if (!hasNotificationPermission(context)) return false
+        if (!isDaytimeInColombia()) return false
+
+        val nowCal = Calendar.getInstance(bogotaZone())
+        val todayKey = todayColombiaKey(nowCal)
+        val sentToday = getSentTodayCount(context, todayKey)
+        if (sentToday >= MAX_NOTIFICATIONS_PER_DAY) return false
+
+        val lastSentMillis = prefs(context).getLong(KEY_LAST_SENT_MILLIS, 0L)
+        if (lastSentMillis > 0L && (nowCal.timeInMillis - lastSentMillis) < MIN_GAP_MILLIS) {
+            return false
+        }
+        return true
     }
 
     private fun pickNextMessage(context: Context): PlayfulReminderMessage {
-        val cal = Calendar.getInstance(TimeZone.getTimeZone("America/Bogota"))
-        val hour = cal.get(Calendar.HOUR_OF_DAY)
+        val nowCal = Calendar.getInstance(bogotaZone())
+        val hour = nowCal.get(Calendar.HOUR_OF_DAY)
         val desiredSlot = when (hour) {
             in 6..11 -> "morning"
             in 12..16 -> "hot"
-            in 17..19 -> "afternoon"
+            in 17..18 -> "afternoon"
             else -> "evening"
         }
 
@@ -220,9 +277,14 @@ object HydrationNotificationHelper {
         }
 
         val chosenIdx = candidateIndices.random()
+        val todayKey = todayColombiaKey(nowCal)
+        val nextTodayCount = getSentTodayCount(context, todayKey) + 1
         p.edit()
             .putInt(KEY_LAST_INDEX, chosenIdx)
             .putInt(KEY_TOTAL_SENT, p.getInt(KEY_TOTAL_SENT, 0) + 1)
+            .putString(KEY_LAST_SENT_DATE, todayKey)
+            .putInt(KEY_SENT_TODAY_COUNT, nextTodayCount)
+            .putLong(KEY_LAST_SENT_MILLIS, nowCal.timeInMillis)
             .apply()
         return MESSAGES[chosenIdx]
     }
@@ -233,7 +295,7 @@ object HydrationNotificationHelper {
     }.getOrNull()
 
     @SuppressLint("MissingPermission")
-    fun showPlayfulNotification(context: Context, isTest: Boolean = false): PlayfulReminderMessage? {
+    fun showPlayfulNotification(context: Context): PlayfulReminderMessage? {
         ensureChannel(context)
         if (!hasNotificationPermission(context)) return null
 
@@ -263,8 +325,7 @@ object HydrationNotificationHelper {
             }
             .build()
 
-        val notifId = if (isTest) 4102 else 4101
-        NotificationManagerCompat.from(context).notify(notifId, notification)
+        NotificationManagerCompat.from(context).notify(4101, notification)
         return message
     }
 }

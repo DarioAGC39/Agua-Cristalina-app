@@ -32,7 +32,6 @@ import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.LocalShipping
 import androidx.compose.material.icons.filled.Menu
-import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.PointOfSale
 import androidx.compose.material.icons.filled.ReceiptLong
@@ -161,11 +160,6 @@ fun MainAppScaffold(
     val menuItems = buildMenuItemsForRole(user.role)
     val activeTitle = menuItems.firstOrNull { it.screen == currentScreen }?.label ?: stringResource(R.string.app_name)
     var showDatePicker by remember { mutableStateOf(false) }
-    var showNotificationsDialog by remember { mutableStateOf(false) }
-
-    if (showNotificationsDialog) {
-        NotificationSettingsDialog(onDismiss = { showNotificationsDialog = false })
-    }
 
     if (currentScreen != AppScreen.DASHBOARD) {
         BackHandler {
@@ -369,16 +363,6 @@ fun MainAppScaffold(
                                         )
                                     }
                                 }
-                            }
-                            IconButton(
-                                onClick = { showNotificationsDialog = true },
-                                modifier = Modifier.testTag("notifications_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.NotificationsActive,
-                                    contentDescription = "Recordatorios y notificaciones",
-                                    tint = CyanDark
-                                )
                             }
                             IconButton(
                                 onClick = onRefresh,

@@ -44,6 +44,12 @@ interface CoreDao {
     @Query("UPDATE password_reset_tokens SET used_at = :usedAt WHERE id = :id")
     suspend fun markResetTokenUsed(id: Long, usedAt: String)
 
+    @Query("DELETE FROM password_reset_tokens WHERE user_id = :userId")
+    suspend fun deleteResetTokensForUser(userId: Long)
+
+    @Query("DELETE FROM users WHERE id = :id")
+    suspend fun deleteUserById(id: Long)
+
     // Products & Prices
     @Query("SELECT * FROM products ORDER BY CASE code WHEN 'botellon_agua' THEN 0 WHEN 'hielo_3kg' THEN 1 WHEN 'paca_24' THEN 2 ELSE 3 END")
     suspend fun getAllProducts(): List<ProductEntity>
@@ -113,8 +119,14 @@ interface CoreDao {
     @Query("SELECT business_date as date, COALESCE(SUM(total_amount), 0) as total FROM direct_sales WHERE business_date BETWEEN :start AND :end GROUP BY business_date")
     suspend fun getDirectSalesDailyBreakdown(start: String, end: String): List<DateTotalTuple>
 
+    @Query("SELECT * FROM direct_sales WHERE id = :id LIMIT 1")
+    suspend fun getDirectSaleById(id: Long): DirectSaleEntity?
+
     @Insert
     suspend fun insertDirectSale(sale: DirectSaleEntity): Long
+
+    @Update
+    suspend fun updateDirectSale(sale: DirectSaleEntity)
 
     // Activity Log
     @Query("SELECT * FROM activity_logs ORDER BY id DESC LIMIT :limit")
@@ -141,6 +153,18 @@ interface DeliveryDao {
     @Update
     suspend fun updateDriver(driver: DriverEntity)
 
+    @Query("SELECT COUNT(*) FROM delivery_dispatches WHERE driver_id = :driverId")
+    suspend fun countAllDispatchesByDriver(driverId: Long): Int
+
+    @Query("SELECT COUNT(*) FROM driver_contracts WHERE driver_id = :driverId")
+    suspend fun countAllContractsByDriver(driverId: Long): Int
+
+    @Query("SELECT COUNT(*) FROM driver_settlements WHERE driver_id = :driverId")
+    suspend fun countAllSettlementsByDriver(driverId: Long): Int
+
+    @Query("DELETE FROM drivers WHERE id = :id")
+    suspend fun deleteDriverById(id: Long)
+
     @Query("SELECT * FROM delivery_dispatches WHERE business_date = :date ORDER BY id DESC")
     suspend fun getDispatchesByDate(date: String): List<DeliveryDispatchEntity>
 
@@ -158,6 +182,9 @@ interface DeliveryDao {
 
     @Insert
     suspend fun insertDispatch(dispatch: DeliveryDispatchEntity): Long
+
+    @Update
+    suspend fun updateDispatch(dispatch: DeliveryDispatchEntity)
 
     @Query("SELECT * FROM delivery_returns WHERE business_date = :date")
     suspend fun getReturnsByDate(date: String): List<DeliveryReturnEntity>
@@ -179,6 +206,9 @@ interface DeliveryDao {
 
     @Insert
     suspend fun insertReturn(ret: DeliveryReturnEntity): Long
+
+    @Update
+    suspend fun updateReturn(ret: DeliveryReturnEntity)
 
     // Partner Companies & Tariffs
     @Query("SELECT * FROM partner_companies ORDER BY active DESC, name ASC")
@@ -283,8 +313,14 @@ interface FinanceDao {
     @Query("SELECT * FROM cash_movements WHERE business_date = :date ORDER BY id DESC")
     suspend fun getCashMovementsByDate(date: String): List<CashMovementEntity>
 
+    @Query("SELECT * FROM cash_movements WHERE id = :id LIMIT 1")
+    suspend fun getCashMovementById(id: Long): CashMovementEntity?
+
     @Insert
     suspend fun insertCashMovement(movement: CashMovementEntity): Long
+
+    @Update
+    suspend fun updateCashMovement(movement: CashMovementEntity)
 
     // Purchases & Expenses
     @Query("SELECT * FROM purchases WHERE substr(business_date, 1, 7) = :month ORDER BY business_date DESC, id DESC")
@@ -341,6 +377,15 @@ interface FinanceDao {
 
     @Update
     suspend fun updateEmployee(employee: EmployeeEntity)
+
+    @Query("SELECT COUNT(*) FROM salary_advances WHERE employee_id = :employeeId")
+    suspend fun countAdvancesForEmployee(employeeId: Long): Int
+
+    @Query("SELECT COUNT(*) FROM salary_payments WHERE employee_id = :employeeId")
+    suspend fun countSalaryPaymentsForEmployee(employeeId: Long): Int
+
+    @Query("DELETE FROM employees WHERE id = :id")
+    suspend fun deleteEmployeeById(id: Long)
 
     @Query("SELECT * FROM salary_advances ORDER BY id DESC LIMIT 100")
     suspend fun getAllAdvances(): List<SalaryAdvanceEntity>
@@ -473,6 +518,9 @@ interface ClientDao {
 
     @Update
     suspend fun updateCustomer(customer: CustomerEntity)
+
+    @Query("DELETE FROM customers WHERE id = :id")
+    suspend fun deleteCustomerById(id: Long)
 
     @Query("SELECT * FROM client_orders ORDER BY CASE status WHEN 'pendiente' THEN 0 WHEN 'en_camino' THEN 1 WHEN 'entregado' THEN 2 ELSE 3 END, id DESC LIMIT 120")
     suspend fun getAllClientOrders(): List<ClientOrderEntity>

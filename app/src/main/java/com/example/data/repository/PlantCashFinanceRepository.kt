@@ -376,6 +376,7 @@ class PlantCashFinanceRepository(
                 movementType = it.movementType,
                 concept = it.concept,
                 amount = it.amount,
+                recordedBy = it.recordedBy,
                 recordedByName = it.recordedByName,
                 notes = it.notes,
                 createdAt = it.createdAt
@@ -473,6 +474,71 @@ class PlantCashFinanceRepository(
                     summary = "Movimiento de caja ($movementType): $cleanConcept por $amount COP",
                     amountCop = amount,
                     businessDate = businessDate,
+                    createdAt = now
+                )
+            )
+        }
+    }
+
+    suspend fun updateCashMovement(
+        actor: AuthUser,
+        movementId: Long,
+        movementType: String,
+        concept: String,
+        amount: Long,
+        notes: String
+    ) {
+        if (actor.role == UserRole.JEFE) {
+            throw DomainValidationException("El Jefe solo visualiza la caja diaria; la edición corresponde al Administrador.")
+        }
+        if (!actor.hasPermission(PermissionKey.REGISTER_CASH)) {
+            throw DomainValidationException("Sin permiso para editar movimientos de caja.")
+        }
+        val existing = financeDao.getCashMovementById(movementId)
+            ?: throw DomainValidationException("Movimiento de caja no encontrado.")
+        if (ops.isDayClosed(existing.businessDate)) {
+            throw DomainValidationException("La jornada ${existing.businessDate} ya está cerrada.")
+        }
+        if (existing.recordedBy != actor.id) {
+            throw DomainValidationException("Solo puede editar movimientos de caja registrados desde su propia cuenta.")
+        }
+        if (existing.movementType == "anticipo" &&
+            financeDao.getAllAdvances().any {
+                it.businessDate == existing.businessDate &&
+                    it.amount == existing.amount &&
+                    it.createdAt == existing.createdAt
+            }
+        ) {
+            throw DomainValidationException("Los anticipos vinculados a nómina no se editan desde caja.")
+        }
+        if (movementType !in setOf("ingreso", "gasto", "retiro", "anticipo")) {
+            throw DomainValidationException("Tipo de movimiento inválido.")
+        }
+        val cleanConcept = concept.trim()
+        if (cleanConcept.length < 3 || amount <= 0) {
+            throw DomainValidationException("Ingrese un concepto válido y un monto mayor a cero.")
+        }
+        val now = ColombiaTime.nowTimestamp()
+        db.withTransaction {
+            financeDao.updateCashMovement(
+                existing.copy(
+                    movementType = movementType,
+                    concept = cleanConcept,
+                    amount = amount,
+                    notes = notes.trim()
+                )
+            )
+            coreDao.insertActivityLog(
+                ActivityLogEntity(
+                    userId = actor.id,
+                    userName = actor.fullName,
+                    userRole = actor.role.key,
+                    actionType = "editar_movimiento_caja",
+                    entityType = "cash_movements",
+                    entityId = movementId.toString(),
+                    summary = "Movimiento de caja #$movementId editado ($movementType): $cleanConcept por $amount COP",
+                    amountCop = amount,
+                    businessDate = existing.businessDate,
                     createdAt = now
                 )
             )
@@ -1160,6 +1226,7 @@ class PlantCashFinanceRepository(
         val isOperario = actor.role == UserRole.OPERARIO
         val isDomiciliario = actor.role == UserRole.DOMICILIARIO
         val isCliente = actor.role == UserRole.CLIENTE
+        val deliverySurcharge = ops.getAppConfigLong("botellon_delivery_surcharge", 1000L)
         val products = ops.getEffectiveProductsForDate(businessDate, maskPricesForOperario = isOperario)
         val productsMap = products.associateBy { it.code.code }
         val entriesMap = if (isDomiciliario || isCliente) emptyMap() else coreDao.getEntriesTotalsByDate(businessDate).associate { it.productCode to it.qty }
@@ -1213,7 +1280,8 @@ class PlantCashFinanceRepository(
                 clientPortalSummary = ClientPortalSummaryDto(
                     customer = customer,
                     orders = orders
-                )
+                ),
+                botellonDeliverySurcharge = deliverySurcharge
             )
         }
 
@@ -1242,12 +1310,12 @@ class PlantCashFinanceRepository(
             val inRoute6l = inRouteDispatches.sumOf { it.bolsas6lOut }
 
             val prodMap = products.associateBy { it.code }
-            val botPref = prodMap[com.example.model.ProductCode.BOTELLON_AGUA]?.preferentialPrice ?: 5000L
-            val botPub = prodMap[com.example.model.ProductCode.BOTELLON_AGUA]?.publicPrice ?: 5000L
+            val botPref = prodMap[com.example.model.ProductCode.BOTELLON_AGUA]?.preferentialPrice ?: 4000L
+            val botPub = (prodMap[com.example.model.ProductCode.BOTELLON_AGUA]?.publicPrice ?: 5000L) + deliverySurcharge
             val hieloPref = prodMap[com.example.model.ProductCode.HIELO_3KG]?.preferentialPrice ?: 4500L
             val hieloPub = prodMap[com.example.model.ProductCode.HIELO_3KG]?.publicPrice ?: 5000L
             val pacaPref = prodMap[com.example.model.ProductCode.PACA_24]?.preferentialPrice ?: 5000L
-            val pacaPub = prodMap[com.example.model.ProductCode.PACA_24]?.publicPrice ?: pacaPref
+            val pacaPub = prodMap[com.example.model.ProductCode.PACA_24]?.publicPrice ?: 6000L
             val b6lPref = prodMap[com.example.model.ProductCode.BOLSA_6L]?.preferentialPrice ?: 1700L
             val b6lPub = prodMap[com.example.model.ProductCode.BOLSA_6L]?.publicPrice ?: 2000L
 
@@ -1299,8 +1367,13 @@ class PlantCashFinanceRepository(
                     inRoutePacas = inRoutePacas,
                     inRouteBolsas6l = inRoute6l,
                     inRouteCompanyEstimate = inRouteCompanyEst,
-                    inRoutePublicEstimate = inRoutePublicEst
-                )
+                    inRoutePublicEstimate = inRoutePublicEst,
+                    liveNetProfit = driverSettlement?.driverGrossMargin ?: 0L,
+                    paidDeliveriesCount = driverSettlement?.paidDeliveriesCount ?: 0,
+                    paidDeliveriesTotalCollected = driverSettlement?.paidDeliveriesPublicTotal ?: 0L,
+                    paidDeliveriesProfit = driverSettlement?.paidDeliveriesProfit ?: 0L
+                ),
+                botellonDeliverySurcharge = deliverySurcharge
             )
         }
 
@@ -1362,7 +1435,8 @@ class PlantCashFinanceRepository(
                     pendingSupplyRequestsCount = pendingReqs,
                     linkedEmployeeName = linkedEmp?.fullName,
                     linkedEmployeePosition = linkedEmp?.position
-                )
+                ),
+                botellonDeliverySurcharge = deliverySurcharge
             )
         }
 
@@ -1424,7 +1498,8 @@ class PlantCashFinanceRepository(
             recentMovements = movements,
             bossPrivateFinance = bossFinance,
             operarioSummary = null,
-            pendingClientOrdersCount = clientDao.countPendingOrders()
+            pendingClientOrdersCount = clientDao.countPendingOrders(),
+            botellonDeliverySurcharge = deliverySurcharge
         )
     }
 

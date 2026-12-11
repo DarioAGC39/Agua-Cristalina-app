@@ -158,11 +158,16 @@ class OperationsRepository(private val db: AppDatabase) {
         }
     }
 
-    suspend fun updateAppConfig(actor: AuthUser, motoRentalRate: Long, cashBaseAmount: Long) {
+    suspend fun updateAppConfig(
+        actor: AuthUser,
+        motoRentalRate: Long,
+        cashBaseAmount: Long,
+        botellonDeliverySurcharge: Long = 1000L
+    ) {
         if (actor.role != UserRole.JEFE) {
             throw DomainValidationException("Solo el Jefe puede cambiar la configuración global.")
         }
-        if (motoRentalRate < 0 || cashBaseAmount < 0) {
+        if (motoRentalRate < 0 || cashBaseAmount < 0 || botellonDeliverySurcharge < 0) {
             throw DomainValidationException("Los valores de configuración no pueden ser negativos.")
         }
         val now = ColombiaTime.nowTimestamp()
@@ -170,6 +175,7 @@ class OperationsRepository(private val db: AppDatabase) {
         db.withTransaction {
             coreDao.upsertConfig(AppConfigEntity("moto_rental_rate", motoRentalRate.toString(), now))
             coreDao.upsertConfig(AppConfigEntity("cash_base_amount", cashBaseAmount.toString(), now))
+            coreDao.upsertConfig(AppConfigEntity("botellon_delivery_surcharge", botellonDeliverySurcharge.toString(), now))
             val todaySession = financeDao.getCashSession(today)
             if (todaySession != null && todaySession.countedCash == null) {
                 financeDao.upsertCashSession(
@@ -187,7 +193,7 @@ class OperationsRepository(private val db: AppDatabase) {
                     actionType = "configuracion_tarifas",
                     entityType = "app_config",
                     entityId = "global",
-                    summary = "Configuración actualizada: Alquiler moto=$motoRentalRate COP, Base caja=$cashBaseAmount COP",
+                    summary = "Configuración actualizada: Alquiler moto=$motoRentalRate COP, Base caja=$cashBaseAmount COP, Domicilio botellón=$botellonDeliverySurcharge COP",
                     amountCop = motoRentalRate,
                     businessDate = today,
                     createdAt = now
@@ -477,6 +483,7 @@ class OperationsRepository(private val db: AppDatabase) {
                 bolsa6lQty = it.bolsa6lQty,
                 bolsa6lUnitPrice = it.bolsa6lUnitPrice,
                 totalAmount = it.totalAmount,
+                recordedBy = it.recordedBy,
                 recordedByName = it.recordedByName,
                 notes = it.notes,
                 createdAt = it.createdAt
@@ -604,6 +611,129 @@ class OperationsRepository(private val db: AppDatabase) {
         return totalAmount
     }
 
+    suspend fun updateDirectSale(
+        actor: AuthUser,
+        saleId: Long,
+        botellonExchangeQty: Int,
+        botellonNewQty: Int,
+        hieloQty: Int,
+        pacaQty: Int,
+        bolsa6lQty: Int,
+        notes: String
+    ): Long {
+        if (actor.role == UserRole.JEFE) {
+            throw DomainValidationException("El Jefe solo visualiza las ventas directas; el registro y edición los realiza el Administrador.")
+        }
+        if (!actor.hasPermission(PermissionKey.REGISTER_SALES)) {
+            throw DomainValidationException("No tiene permiso para editar ventas directas.")
+        }
+        val existing = coreDao.getDirectSaleById(saleId)
+            ?: throw DomainValidationException("Venta directa no encontrada.")
+        if (isDayClosed(existing.businessDate)) {
+            throw DomainValidationException("La jornada ${existing.businessDate} ya está cerrada.")
+        }
+        if (existing.recordedBy != actor.id) {
+            throw DomainValidationException("Solo puede editar ventas directas registradas desde su propia cuenta.")
+        }
+        if (botellonExchangeQty < 0 || botellonNewQty < 0 || hieloQty < 0 || pacaQty < 0 || bolsa6lQty < 0) {
+            throw DomainValidationException("Las cantidades no pueden ser negativas.")
+        }
+        if (botellonExchangeQty + botellonNewQty + hieloQty + pacaQty + bolsa6lQty == 0) {
+            throw DomainValidationException("La venta debe incluir al menos una unidad.")
+        }
+
+        val productsMap = getEffectiveProductsForDate(existing.businessDate).associateBy { it.code }
+        val pacaProd = productsMap[ProductCode.PACA_24]!!
+        val botProd = productsMap[ProductCode.BOTELLON_AGUA]!!
+        val hieloProd = productsMap[ProductCode.HIELO_3KG]!!
+        val bolsaProd = productsMap[ProductCode.BOLSA_6L]!!
+
+        if (pacaQty > 0 && pacaProd.publicPrice == null) {
+            throw DomainValidationException("El precio público de la Paca de Agua (24 uds) está pendiente por definir por el Jefe.")
+        }
+        if (botellonNewQty > 0 && botProd.containerPrice == null) {
+            throw DomainValidationException("El precio del envase nuevo de botellón está pendiente por definir por el Jefe.")
+        }
+
+        val botWaterPrice = botProd.publicPrice ?: existing.botellonExchangeUnitPrice
+        val botContainerPrice = botProd.containerPrice ?: existing.botellonNewContainerPrice
+        val hieloPrice = hieloProd.publicPrice ?: existing.hieloUnitPrice
+        val pacaPrice = pacaProd.publicPrice ?: existing.pacaUnitPrice
+        val bolsa6lPrice = bolsaProd.publicPrice ?: existing.bolsa6lUnitPrice
+
+        val newTotal = botellonExchangeQty * botWaterPrice +
+            botellonNewQty * (botWaterPrice + botContainerPrice) +
+            hieloQty * hieloPrice +
+            pacaQty * pacaPrice +
+            bolsa6lQty * bolsa6lPrice
+
+        val now = ColombiaTime.nowTimestamp()
+        db.withTransaction {
+            suspend fun adjustStock(code: ProductCode, oldQty: Int, newQty: Int) {
+                val soldDelta = newQty - oldQty
+                if (soldDelta == 0) return
+                val row = coreDao.getProductByCode(code.code)!!
+                val after = row.currentStock - soldDelta
+                if (after < 0) {
+                    throw DomainValidationException("Stock insuficiente de ${row.name}: disponibles ${row.currentStock}, adicionales requeridos $soldDelta.")
+                }
+                coreDao.updateProductStock(code.code, after, now)
+                coreDao.insertInventoryMovement(
+                    InventoryMovementEntity(
+                        businessDate = existing.businessDate,
+                        productCode = code.code,
+                        movementType = "ajuste_venta_directa",
+                        quantityDelta = -soldDelta,
+                        balanceBefore = row.currentStock,
+                        balanceAfter = after,
+                        referenceType = "direct_sale",
+                        referenceId = saleId,
+                        userId = actor.id,
+                        userName = actor.fullName,
+                        notes = "Edición venta #$saleId",
+                        createdAt = now
+                    )
+                )
+            }
+            adjustStock(ProductCode.HIELO_3KG, existing.hieloQty, hieloQty)
+            adjustStock(ProductCode.PACA_24, existing.pacaQty, pacaQty)
+            adjustStock(ProductCode.BOLSA_6L, existing.bolsa6lQty, bolsa6lQty)
+
+            coreDao.updateDirectSale(
+                existing.copy(
+                    botellonExchangeQty = botellonExchangeQty,
+                    botellonExchangeUnitPrice = botWaterPrice,
+                    botellonNewQty = botellonNewQty,
+                    botellonNewWaterPrice = botWaterPrice,
+                    botellonNewContainerPrice = botContainerPrice,
+                    hieloQty = hieloQty,
+                    hieloUnitPrice = hieloPrice,
+                    pacaQty = pacaQty,
+                    pacaUnitPrice = pacaPrice,
+                    bolsa6lQty = bolsa6lQty,
+                    bolsa6lUnitPrice = bolsa6lPrice,
+                    totalAmount = newTotal,
+                    notes = notes.trim()
+                )
+            )
+            coreDao.insertActivityLog(
+                ActivityLogEntity(
+                    userId = actor.id,
+                    userName = actor.fullName,
+                    userRole = actor.role.key,
+                    actionType = "editar_venta_directa",
+                    entityType = "direct_sales",
+                    entityId = saleId.toString(),
+                    summary = "Venta directa #$saleId editada: ${existing.totalAmount} -> $newTotal COP",
+                    amountCop = newTotal,
+                    businessDate = existing.businessDate,
+                    createdAt = now
+                )
+            )
+        }
+        return newTotal
+    }
+
     // ==================== DRIVERS, DISPATCHES, RETURNS & AGREEMENTS ====================
     suspend fun getDrivers(): List<DriverDto> {
         val usersMap = coreDao.getAllUsers().associateBy { it.id }
@@ -651,6 +781,9 @@ class OperationsRepository(private val db: AppDatabase) {
     ) {
         if (!actor.hasPermission(PermissionKey.REGISTER_DELIVERIES)) {
             throw DomainValidationException("Sin permiso para registrar domiciliarios.")
+        }
+        if (createAccount && actor.role != UserRole.JEFE) {
+            throw DomainValidationException("Solo el Jefe puede crear cuentas de acceso.")
         }
         val cleanName = fullName.trim()
         if (cleanName.length < 3) {
@@ -724,9 +857,7 @@ class OperationsRepository(private val db: AppDatabase) {
         username: String,
         password: String
     ) {
-        if (!actor.hasPermission(PermissionKey.REGISTER_DELIVERIES) && !actor.hasPermission(PermissionKey.MANAGE_USERS)) {
-            throw DomainValidationException("Sin permiso para crear cuentas de domiciliarios.")
-        }
+        requireJefeAccountManager(actor)
         val driver = deliveryDao.getDriverById(driverId)
             ?: throw DomainValidationException("Domiciliario no encontrado.")
         if (driver.linkedUserId != null) {
@@ -774,9 +905,7 @@ class OperationsRepository(private val db: AppDatabase) {
     }
 
     suspend fun toggleDriverActive(actor: AuthUser, driverId: Long, active: Boolean) {
-        if (!actor.hasPermission(PermissionKey.REGISTER_DELIVERIES)) {
-            throw DomainValidationException("Sin permiso para modificar domiciliarios.")
-        }
+        requireJefeAccountManager(actor)
         val d = deliveryDao.getDriverById(driverId)
             ?: throw DomainValidationException("Domiciliario no encontrado.")
         val now = ColombiaTime.nowTimestamp()
@@ -807,6 +936,127 @@ class OperationsRepository(private val db: AppDatabase) {
         }
     }
 
+    suspend fun updateDriver(
+        actor: AuthUser,
+        driverId: Long,
+        fullName: String,
+        documentNumber: String,
+        phone: String,
+        vehiclePlate: String,
+        motoRentalRate: Long?,
+        active: Boolean,
+        username: String? = null,
+        newPassword: String? = null
+    ) {
+        requireJefeAccountManager(actor)
+        val d = deliveryDao.getDriverById(driverId)
+            ?: throw DomainValidationException("Domiciliario no encontrado.")
+        val cleanName = fullName.trim()
+        if (cleanName.length < 3) {
+            throw DomainValidationException("El nombre completo debe tener mínimo 3 caracteres.")
+        }
+        val activeInt = if (active) 1 else 0
+        val now = ColombiaTime.nowTimestamp()
+        db.withTransaction {
+            deliveryDao.updateDriver(
+                d.copy(
+                    fullName = cleanName,
+                    documentNumber = documentNumber.trim(),
+                    phone = phone.trim(),
+                    vehiclePlate = vehiclePlate.trim().uppercase(),
+                    motoRentalRate = motoRentalRate,
+                    active = activeInt
+                )
+            )
+            d.linkedUserId?.let { uid ->
+                coreDao.getUserById(uid)?.let { u ->
+                    val updatedUser = if (!username.isNullOrBlank()) {
+                        val cleanUser = username.trim().lowercase()
+                        if (!Regex("^[a-zA-Z0-9_.-]{3,32}$").matches(cleanUser)) {
+                            throw DomainValidationException("Usuario inválido (3-32 caracteres).")
+                        }
+                        val taken = coreDao.getUserByUsername(cleanUser)
+                        if (taken != null && taken.id != u.id) {
+                            throw DomainValidationException("El usuario '$cleanUser' ya está registrado.")
+                        }
+                        cleanUser
+                    } else {
+                        u.username
+                    }
+                    val updatedHash = if (!newPassword.isNullOrBlank()) {
+                        if (newPassword.length < 8) {
+                            throw DomainValidationException("La contraseña debe tener mínimo 8 caracteres.")
+                        }
+                        SecurityUtils.hashPassword(newPassword)
+                    } else {
+                        u.passwordHash
+                    }
+                    coreDao.updateUser(
+                        u.copy(
+                            fullName = cleanName,
+                            username = updatedUser,
+                            active = activeInt,
+                            passwordHash = updatedHash
+                        )
+                    )
+                }
+            }
+            coreDao.insertActivityLog(
+                ActivityLogEntity(
+                    userId = actor.id,
+                    userName = actor.fullName,
+                    userRole = actor.role.key,
+                    actionType = "actualizar_domiciliario",
+                    entityType = "drivers",
+                    entityId = driverId.toString(),
+                    summary = "Domiciliario actualizado: $cleanName (Placa ${vehiclePlate.trim().uppercase()})",
+                    amountCop = null,
+                    businessDate = ColombiaTime.today(),
+                    createdAt = now
+                )
+            )
+        }
+    }
+
+    suspend fun deleteDriver(actor: AuthUser, driverId: Long) {
+        requireJefeAccountManager(actor)
+        val d = deliveryDao.getDriverById(driverId)
+            ?: throw DomainValidationException("Domiciliario no encontrado.")
+        val now = ColombiaTime.nowTimestamp()
+        db.withTransaction {
+            d.linkedUserId?.let { uid ->
+                coreDao.deleteResetTokensForUser(uid)
+                coreDao.deleteUserById(uid)
+            }
+            val hasHistory = deliveryDao.countAllDispatchesByDriver(driverId) > 0 ||
+                deliveryDao.countAllContractsByDriver(driverId) > 0 ||
+                deliveryDao.countAllSettlementsByDriver(driverId) > 0
+            if (hasHistory) {
+                deliveryDao.updateDriver(d.copy(linkedUserId = null, active = 0))
+            } else {
+                deliveryDao.deleteDriverById(driverId)
+            }
+            coreDao.insertActivityLog(
+                ActivityLogEntity(
+                    userId = actor.id,
+                    userName = actor.fullName,
+                    userRole = actor.role.key,
+                    actionType = "eliminar_domiciliario",
+                    entityType = "drivers",
+                    entityId = driverId.toString(),
+                    summary = if (hasHistory) {
+                        "Cuenta de acceso eliminada y domiciliario ${d.fullName} archivado (posee historial operativo)"
+                    } else {
+                        "Domiciliario eliminado: ${d.fullName}"
+                    },
+                    amountCop = null,
+                    businessDate = ColombiaTime.today(),
+                    createdAt = now
+                )
+            )
+        }
+    }
+
     suspend fun resolvePartnerProductPricing(companyId: Long?, targetDate: String): Map<ContractProductCode, PartnerProductPricingDto> {
         val productsMap = getEffectiveProductsForDate(targetDate).associateBy { it.code }
         val tariffsMap = if (companyId != null) {
@@ -814,7 +1064,7 @@ class OperationsRepository(private val db: AppDatabase) {
         } else {
             emptyMap()
         }
-        val botPref = productsMap[ProductCode.BOTELLON_AGUA]?.preferentialPrice ?: 5000L
+        val botPref = productsMap[ProductCode.BOTELLON_AGUA]?.preferentialPrice ?: 4000L
         val botPub = productsMap[ProductCode.BOTELLON_AGUA]?.publicPrice ?: 5000L
         val botCont = productsMap[ProductCode.BOTELLON_AGUA]?.containerPrice ?: 18000L
 
@@ -822,7 +1072,7 @@ class OperationsRepository(private val db: AppDatabase) {
             ContractProductCode.BOTELLON_AGUA to (botPref to botPub),
             ContractProductCode.BOTELLON_NUEVO to ((botPref + botCont) to (botPub + botCont)),
             ContractProductCode.HIELO_3KG to ((productsMap[ProductCode.HIELO_3KG]?.preferentialPrice ?: 4500L) to (productsMap[ProductCode.HIELO_3KG]?.publicPrice ?: 5000L)),
-            ContractProductCode.PACA_24 to ((productsMap[ProductCode.PACA_24]?.preferentialPrice ?: 5000L) to (productsMap[ProductCode.PACA_24]?.publicPrice ?: productsMap[ProductCode.PACA_24]?.preferentialPrice ?: 5000L)),
+            ContractProductCode.PACA_24 to ((productsMap[ProductCode.PACA_24]?.preferentialPrice ?: 5000L) to (productsMap[ProductCode.PACA_24]?.publicPrice ?: 6000L)),
             ContractProductCode.BOLSA_6L to ((productsMap[ProductCode.BOLSA_6L]?.preferentialPrice ?: 1700L) to (productsMap[ProductCode.BOLSA_6L]?.publicPrice ?: 2000L))
         )
 
@@ -845,9 +1095,11 @@ class OperationsRepository(private val db: AppDatabase) {
 
     suspend fun getDispatchesForDay(businessDate: String): List<DeliveryDispatchDto> {
         val driversMap = deliveryDao.getAllDrivers().associateBy { it.id }
+        val usersMap = coreDao.getAllUsers().associateBy { it.id }
         val returnsByDispatch = deliveryDao.getReturnsByDate(businessDate).associateBy { it.dispatchId }
         return deliveryDao.getDispatchesByDate(businessDate).map { d ->
             val r = returnsByDispatch[d.id]
+            val dispRole = usersMap[d.recordedBy]?.role ?: ""
             DeliveryDispatchDto(
                 id = d.id,
                 businessDate = d.businessDate,
@@ -859,9 +1111,13 @@ class OperationsRepository(private val db: AppDatabase) {
                 hieloOut = d.hieloOut,
                 pacasOut = d.pacasOut,
                 bolsas6lOut = d.bolsas6lOut,
+                recordedBy = d.recordedBy,
+                recordedByRole = dispRole,
+                createdByDriver = dispRole == UserRole.DOMICILIARIO.key,
                 recordedByName = d.recordedByName,
                 notes = d.notes,
                 returnRecord = r?.let {
+                    val retRole = usersMap[it.recordedBy]?.role ?: ""
                     DeliveryReturnDto(
                         id = it.id,
                         dispatchId = it.dispatchId,
@@ -881,6 +1137,9 @@ class OperationsRepository(private val db: AppDatabase) {
                         publicTotal = it.publicTotal,
                         companyTotal = it.companyTotal,
                         driverMargin = it.driverMargin,
+                        recordedBy = it.recordedBy,
+                        recordedByRole = retRole,
+                        createdByDriver = retRole == UserRole.DOMICILIARIO.key,
                         recordedByName = it.recordedByName,
                         notes = it.notes
                     )
@@ -1020,6 +1279,113 @@ class OperationsRepository(private val db: AppDatabase) {
         }
     }
 
+    suspend fun updateDispatch(
+        actor: AuthUser,
+        dispatchId: Long,
+        botellonesOut: Int,
+        hieloOut: Int,
+        pacasOut: Int,
+        bolsas6lOut: Int,
+        notes: String
+    ) {
+        if (actor.role == UserRole.JEFE) {
+            throw DomainValidationException("El Jefe solo visualiza las entregas de domiciliarios.")
+        }
+        val dispatch = deliveryDao.getDispatchById(dispatchId)
+            ?: throw DomainValidationException("Salida de domiciliario no encontrada.")
+        val creator = coreDao.getUserById(dispatch.recordedBy)
+        if (actor.role == UserRole.DOMICILIARIO) {
+            val ownDriver = deliveryDao.getDriverByLinkedUserId(actor.id)
+                ?: throw DomainValidationException("Su cuenta no está vinculada a un domiciliario.")
+            if (ownDriver.id != dispatch.driverId || dispatch.recordedBy != actor.id) {
+                throw DomainValidationException("Solo puede editar las salidas registradas desde su propia cuenta.")
+            }
+        } else {
+            if (!actor.hasPermission(PermissionKey.REGISTER_DELIVERIES)) {
+                throw DomainValidationException("Sin permiso para editar salidas.")
+            }
+            if (creator?.role == UserRole.DOMICILIARIO.key) {
+                throw DomainValidationException("Seguridad: el Administrador no puede modificar ni editar la salida de productos registrada por el domiciliario.")
+            }
+            if (dispatch.recordedBy != actor.id) {
+                throw DomainValidationException("Solo puede editar las salidas registradas desde su propia cuenta.")
+            }
+        }
+        if (isDayClosed(dispatch.businessDate)) {
+            throw DomainValidationException("La jornada ${dispatch.businessDate} ya está cerrada.")
+        }
+        if (deliveryDao.getReturnByDispatchId(dispatchId) != null) {
+            throw DomainValidationException("No se puede editar la salida porque el viaje #${dispatch.tripNumber} ya tiene un retorno registrado.")
+        }
+        if (botellonesOut < 0 || hieloOut < 0 || pacasOut < 0 || bolsas6lOut < 0) {
+            throw DomainValidationException("Las cantidades no pueden ser negativas.")
+        }
+        if (botellonesOut > 5) {
+            throw DomainValidationException("Capacidad máxima superada: máximo 5 botellones por viaje.")
+        }
+        if (botellonesOut + hieloOut + pacasOut + bolsas6lOut == 0) {
+            throw DomainValidationException("La salida debe incluir al menos un producto.")
+        }
+
+        val now = ColombiaTime.nowTimestamp()
+        db.withTransaction {
+            suspend fun adjustOut(code: ProductCode, oldQty: Int, newQty: Int) {
+                val deltaOut = newQty - oldQty
+                if (deltaOut == 0) return
+                val prod = coreDao.getProductByCode(code.code)!!
+                val after = prod.currentStock - deltaOut
+                if (after < 0) {
+                    throw DomainValidationException("Inventario insuficiente de ${prod.name}: disponibles ${prod.currentStock}, adicionales requeridos $deltaOut.")
+                }
+                coreDao.updateProductStock(code.code, after, now)
+                coreDao.insertInventoryMovement(
+                    InventoryMovementEntity(
+                        businessDate = dispatch.businessDate,
+                        productCode = code.code,
+                        movementType = "ajuste_salida_domiciliario",
+                        quantityDelta = -deltaOut,
+                        balanceBefore = prod.currentStock,
+                        balanceAfter = after,
+                        referenceType = "delivery_dispatch",
+                        referenceId = dispatchId,
+                        userId = actor.id,
+                        userName = actor.fullName,
+                        notes = "Edición Salida Viaje #${dispatch.tripNumber}",
+                        createdAt = now
+                    )
+                )
+            }
+            adjustOut(ProductCode.HIELO_3KG, dispatch.hieloOut, hieloOut)
+            adjustOut(ProductCode.PACA_24, dispatch.pacasOut, pacasOut)
+            adjustOut(ProductCode.BOLSA_6L, dispatch.bolsas6lOut, bolsas6lOut)
+
+            deliveryDao.updateDispatch(
+                dispatch.copy(
+                    botellonesOut = botellonesOut,
+                    hieloOut = hieloOut,
+                    pacasOut = pacasOut,
+                    bolsas6lOut = bolsas6lOut,
+                    notes = notes.trim()
+                )
+            )
+            coreDao.insertActivityLog(
+                ActivityLogEntity(
+                    userId = actor.id,
+                    userName = actor.fullName,
+                    userRole = actor.role.key,
+                    actionType = "editar_salida_domiciliario",
+                    entityType = "delivery_dispatches",
+                    entityId = dispatchId.toString(),
+                    summary = "Salida Viaje #${dispatch.tripNumber} editada: Bot=$botellonesOut, Hielo=$hieloOut, Pacas=$pacasOut, 6L=$bolsas6lOut",
+                    amountCop = null,
+                    businessDate = dispatch.businessDate,
+                    createdAt = now
+                )
+            )
+            syncSettlementIfPresent(dispatch.businessDate, dispatch.driverId)
+        }
+    }
+
     suspend fun registerReturn(
         actor: AuthUser,
         dispatchId: Long,
@@ -1029,27 +1395,37 @@ class OperationsRepository(private val db: AppDatabase) {
         hieloReturned: Int,
         pacasReturned: Int,
         bolsas6lReturned: Int,
-        notes: String
+        notes: String,
+        customerFinalTotalOverride: Long? = null
     ) {
         if (actor.role == UserRole.JEFE) {
             throw DomainValidationException("El Jefe solo visualiza los retornos de domiciliarios; el registro lo realiza el Administrador.")
         }
         val dispatch = deliveryDao.getDispatchById(dispatchId)
             ?: throw DomainValidationException("Salida de domiciliario no encontrada.")
+        val dispatchCreator = coreDao.getUserById(dispatch.recordedBy)
         if (actor.role == UserRole.DOMICILIARIO) {
             val ownDriver = deliveryDao.getDriverByLinkedUserId(actor.id)
                 ?: throw DomainValidationException("Su cuenta no está vinculada a un domiciliario.")
             if (ownDriver.id != dispatch.driverId) {
                 throw DomainValidationException("Solo puede registrar el retorno de sus propios viajes.")
             }
-        } else if (!actor.hasPermission(PermissionKey.REGISTER_DELIVERIES)) {
-            throw DomainValidationException("Sin permiso para registrar retornos.")
+        } else {
+            if (!actor.hasPermission(PermissionKey.REGISTER_DELIVERIES)) {
+                throw DomainValidationException("Sin permiso para registrar retornos.")
+            }
+            if (dispatchCreator?.role == UserRole.DOMICILIARIO.key) {
+                throw DomainValidationException("Seguridad: esta salida pertenece al domiciliario; el Administrador no puede modificar ni cerrar los viajes del vendedor.")
+            }
         }
         if (isDayClosed(dispatch.businessDate)) {
             throw DomainValidationException("La jornada ${dispatch.businessDate} ya está cerrada.")
         }
         if (deliveryDao.getReturnByDispatchId(dispatchId) != null) {
             throw DomainValidationException("Este viaje ya tiene un retorno registrado.")
+        }
+        if (customerFinalTotalOverride != null && customerFinalTotalOverride < 0L) {
+            throw DomainValidationException("El valor final cobrado al cliente no puede ser negativo.")
         }
         if (botellonesFullReturned + botellonesNewSold > dispatch.botellonesOut) {
             throw DomainValidationException("Los botellones llenos devueltos ($botellonesFullReturned) más nuevos vendidos ($botellonesNewSold) superan los ${dispatch.botellonesOut} retirados.")
@@ -1067,21 +1443,25 @@ class OperationsRepository(private val db: AppDatabase) {
         val bolsas6lSold = dispatch.bolsas6lOut - bolsas6lReturned
 
         val map = getEffectiveProductsForDate(dispatch.businessDate).associateBy { it.code }
-        val botPublic = map[ProductCode.BOTELLON_AGUA]?.publicPrice ?: 5000L
-        val botPref = map[ProductCode.BOTELLON_AGUA]?.preferentialPrice ?: 5000L
+        val deliverySurcharge = getAppConfigLong("botellon_delivery_surcharge", 1000L)
+        val botPublicBase = map[ProductCode.BOTELLON_AGUA]?.publicPrice ?: 5000L
+        val botDeliveryPublic = botPublicBase + deliverySurcharge
+        val botPref = map[ProductCode.BOTELLON_AGUA]?.preferentialPrice ?: 4000L
         val botContainer = map[ProductCode.BOTELLON_AGUA]?.containerPrice ?: 18000L
         val hieloPublic = map[ProductCode.HIELO_3KG]?.publicPrice ?: 5000L
         val hieloPref = map[ProductCode.HIELO_3KG]?.preferentialPrice ?: 4500L
         val pacaPref = map[ProductCode.PACA_24]?.preferentialPrice ?: 5000L
-        val pacaPublic = map[ProductCode.PACA_24]?.publicPrice ?: pacaPref
+        val pacaPublic = map[ProductCode.PACA_24]?.publicPrice ?: 6000L
         val bolsa6lPublic = map[ProductCode.BOLSA_6L]?.publicPrice ?: 2000L
         val bolsa6lPref = map[ProductCode.BOLSA_6L]?.preferentialPrice ?: 1700L
 
-        val publicTotal = botellonesExchangeSold * botPublic +
-            botellonesNewSold * (botPublic + botContainer) +
+        val calculatedPublicTotal = botellonesExchangeSold * botDeliveryPublic +
+            botellonesNewSold * (botDeliveryPublic + botContainer) +
             hieloSold * hieloPublic +
             pacasSold * pacaPublic +
             bolsas6lSold * bolsa6lPublic
+
+        val publicTotal = customerFinalTotalOverride ?: calculatedPublicTotal
 
         val companyTotal = botellonesExchangeSold * botPref +
             botellonesNewSold * (botPref + botContainer) +
@@ -1150,7 +1530,7 @@ class OperationsRepository(private val db: AppDatabase) {
                     actionType = "retorno_domiciliario",
                     entityType = "delivery_returns",
                     entityId = returnId.toString(),
-                    summary = "Retorno Viaje #${dispatch.tripNumber}: venta público=$publicTotal COP, empresa=$companyTotal COP, margen=$driverMargin COP",
+                    summary = "Retorno Viaje #${dispatch.tripNumber}: cobrado cliente=$publicTotal COP${if (customerFinalTotalOverride != null) " (ingresado)" else ""}, empresa=$companyTotal COP, ganancia=$driverMargin COP",
                     amountCop = companyTotal,
                     businessDate = dispatch.businessDate,
                     createdAt = now
@@ -1160,15 +1540,213 @@ class OperationsRepository(private val db: AppDatabase) {
         }
     }
 
+    suspend fun updateReturn(
+        actor: AuthUser,
+        dispatchId: Long,
+        botellonesFullReturned: Int,
+        botellonesNewSold: Int,
+        botellonesEmptyReturned: Int,
+        hieloReturned: Int,
+        pacasReturned: Int,
+        bolsas6lReturned: Int,
+        notes: String,
+        customerFinalTotalOverride: Long? = null
+    ) {
+        if (actor.role == UserRole.JEFE) {
+            throw DomainValidationException("El Jefe solo visualiza los retornos de domiciliarios.")
+        }
+        val dispatch = deliveryDao.getDispatchById(dispatchId)
+            ?: throw DomainValidationException("Salida de domiciliario no encontrada.")
+        val existingReturn = deliveryDao.getReturnByDispatchId(dispatchId)
+            ?: throw DomainValidationException("Este viaje aún no tiene retorno registrado.")
+        val dispatchCreator = coreDao.getUserById(dispatch.recordedBy)
+        val returnCreator = coreDao.getUserById(existingReturn.recordedBy)
+
+        if (actor.role == UserRole.DOMICILIARIO) {
+            val ownDriver = deliveryDao.getDriverByLinkedUserId(actor.id)
+                ?: throw DomainValidationException("Su cuenta no está vinculada a un domiciliario.")
+            if (ownDriver.id != dispatch.driverId || existingReturn.recordedBy != actor.id) {
+                throw DomainValidationException("Solo puede editar los retornos registrados desde su propia cuenta.")
+            }
+        } else {
+            if (!actor.hasPermission(PermissionKey.REGISTER_DELIVERIES)) {
+                throw DomainValidationException("Sin permiso para editar retornos.")
+            }
+            if (dispatchCreator?.role == UserRole.DOMICILIARIO.key || returnCreator?.role == UserRole.DOMICILIARIO.key) {
+                throw DomainValidationException("Seguridad: el Administrador no puede modificar ni editar los retornos o cuentas del domiciliario.")
+            }
+            if (existingReturn.recordedBy != actor.id) {
+                throw DomainValidationException("Solo puede editar los retornos registrados desde su propia cuenta.")
+            }
+        }
+        if (isDayClosed(dispatch.businessDate)) {
+            throw DomainValidationException("La jornada ${dispatch.businessDate} ya está cerrada.")
+        }
+        if (deliveryDao.getSettlement(dispatch.businessDate, dispatch.driverId) != null) {
+            throw DomainValidationException("No se puede editar el retorno porque este domiciliario ya fue liquidado en la jornada.")
+        }
+        if (botellonesFullReturned < 0 || botellonesNewSold < 0 || botellonesEmptyReturned < 0 ||
+            hieloReturned < 0 || pacasReturned < 0 || bolsas6lReturned < 0
+        ) {
+            throw DomainValidationException("Las cantidades devueltas no pueden ser negativas.")
+        }
+        if (customerFinalTotalOverride != null && customerFinalTotalOverride < 0L) {
+            throw DomainValidationException("El valor final cobrado al cliente no puede ser negativo.")
+        }
+        if (botellonesFullReturned + botellonesNewSold > dispatch.botellonesOut) {
+            throw DomainValidationException("Los botellones llenos devueltos ($botellonesFullReturned) más nuevos vendidos ($botellonesNewSold) superan los ${dispatch.botellonesOut} retirados.")
+        }
+        val botellonesExchangeSold = dispatch.botellonesOut - botellonesFullReturned - botellonesNewSold
+        if (botellonesEmptyReturned > dispatch.botellonesOut - botellonesFullReturned) {
+            throw DomainValidationException("Los botellones vacíos devueltos superan los botellones vendidos.")
+        }
+        if (hieloReturned > dispatch.hieloOut || pacasReturned > dispatch.pacasOut || bolsas6lReturned > dispatch.bolsas6lOut) {
+            throw DomainValidationException("Las unidades devueltas no pueden superar las cantidades retiradas en este viaje.")
+        }
+
+        val hieloSold = dispatch.hieloOut - hieloReturned
+        val pacasSold = dispatch.pacasOut - pacasReturned
+        val bolsas6lSold = dispatch.bolsas6lOut - bolsas6lReturned
+
+        val map = getEffectiveProductsForDate(dispatch.businessDate).associateBy { it.code }
+        val deliverySurcharge = getAppConfigLong("botellon_delivery_surcharge", 1000L)
+        val botPublicBase = map[ProductCode.BOTELLON_AGUA]?.publicPrice ?: 5000L
+        val botDeliveryPublic = botPublicBase + deliverySurcharge
+        val botPref = map[ProductCode.BOTELLON_AGUA]?.preferentialPrice ?: 4000L
+        val botContainer = map[ProductCode.BOTELLON_AGUA]?.containerPrice ?: 18000L
+        val hieloPublic = map[ProductCode.HIELO_3KG]?.publicPrice ?: 5000L
+        val hieloPref = map[ProductCode.HIELO_3KG]?.preferentialPrice ?: 4500L
+        val pacaPref = map[ProductCode.PACA_24]?.preferentialPrice ?: 5000L
+        val pacaPublic = map[ProductCode.PACA_24]?.publicPrice ?: 6000L
+        val bolsa6lPublic = map[ProductCode.BOLSA_6L]?.publicPrice ?: 2000L
+        val bolsa6lPref = map[ProductCode.BOLSA_6L]?.preferentialPrice ?: 1700L
+
+        val calculatedPublicTotal = botellonesExchangeSold * botDeliveryPublic +
+            botellonesNewSold * (botDeliveryPublic + botContainer) +
+            hieloSold * hieloPublic +
+            pacasSold * pacaPublic +
+            bolsas6lSold * bolsa6lPublic
+
+        val publicTotal = customerFinalTotalOverride ?: calculatedPublicTotal
+
+        val companyTotal = botellonesExchangeSold * botPref +
+            botellonesNewSold * (botPref + botContainer) +
+            hieloSold * hieloPref +
+            pacasSold * pacaPref +
+            bolsas6lSold * bolsa6lPref
+
+        val driverMargin = publicTotal - companyTotal
+        val now = ColombiaTime.nowTimestamp()
+
+        db.withTransaction {
+            suspend fun adjustRestock(code: ProductCode, oldRet: Int, newRet: Int) {
+                val deltaRet = newRet - oldRet
+                if (deltaRet == 0) return
+                val prod = coreDao.getProductByCode(code.code)!!
+                val after = prod.currentStock + deltaRet
+                if (after < 0) {
+                    throw DomainValidationException("Stock insuficiente de ${prod.name} para reducir el retorno (disponible ${prod.currentStock}).")
+                }
+                coreDao.updateProductStock(code.code, after, now)
+                coreDao.insertInventoryMovement(
+                    InventoryMovementEntity(
+                        businessDate = dispatch.businessDate,
+                        productCode = code.code,
+                        movementType = "ajuste_retorno_domiciliario",
+                        quantityDelta = deltaRet,
+                        balanceBefore = prod.currentStock,
+                        balanceAfter = after,
+                        referenceType = "delivery_return",
+                        referenceId = existingReturn.id,
+                        userId = actor.id,
+                        userName = actor.fullName,
+                        notes = "Edición Retorno Viaje #${dispatch.tripNumber}",
+                        createdAt = now
+                    )
+                )
+            }
+            adjustRestock(ProductCode.HIELO_3KG, existingReturn.hieloReturned, hieloReturned)
+            adjustRestock(ProductCode.PACA_24, existingReturn.pacasReturned, pacasReturned)
+            adjustRestock(ProductCode.BOLSA_6L, existingReturn.bolsas6lReturned, bolsas6lReturned)
+
+            deliveryDao.updateReturn(
+                existingReturn.copy(
+                    botellonesEmptyReturned = botellonesEmptyReturned,
+                    botellonesFullReturned = botellonesFullReturned,
+                    botellonesNewSold = botellonesNewSold,
+                    botellonesExchangeSold = botellonesExchangeSold,
+                    hieloReturned = hieloReturned,
+                    pacasReturned = pacasReturned,
+                    bolsas6lReturned = bolsas6lReturned,
+                    hieloSold = hieloSold,
+                    pacasSold = pacasSold,
+                    bolsas6lSold = bolsas6lSold,
+                    publicTotal = publicTotal,
+                    companyTotal = companyTotal,
+                    driverMargin = driverMargin,
+                    notes = notes.trim()
+                )
+            )
+            coreDao.insertActivityLog(
+                ActivityLogEntity(
+                    userId = actor.id,
+                    userName = actor.fullName,
+                    userRole = actor.role.key,
+                    actionType = "editar_retorno_domiciliario",
+                    entityType = "delivery_returns",
+                    entityId = existingReturn.id.toString(),
+                    summary = "Retorno Viaje #${dispatch.tripNumber} editado: cobrado=$publicTotal COP, empresa=$companyTotal COP, ganancia=$driverMargin COP",
+                    amountCop = companyTotal,
+                    businessDate = dispatch.businessDate,
+                    createdAt = now
+                )
+            )
+            syncSettlementIfPresent(dispatch.businessDate, dispatch.driverId)
+        }
+    }
+
+    private suspend fun computeOrderCompanyCost(order: ClientOrderEntity, pricingDate: String): Long {
+        val map = getEffectiveProductsForDate(pricingDate).associateBy { it.code }
+        val botPref = map[ProductCode.BOTELLON_AGUA]?.preferentialPrice ?: 4000L
+        val botContainer = map[ProductCode.BOTELLON_AGUA]?.containerPrice ?: 18000L
+        val hieloPref = map[ProductCode.HIELO_3KG]?.preferentialPrice ?: 4500L
+        val pacaPref = map[ProductCode.PACA_24]?.preferentialPrice ?: 5000L
+        val bolsa6lPref = map[ProductCode.BOLSA_6L]?.preferentialPrice ?: 1700L
+        return order.botellonExchangeQty * botPref +
+            order.botellonNewQty * (botPref + botContainer) +
+            order.hieloQty * hieloPref +
+            order.pacaQty * pacaPref +
+            order.bolsa6lQty * bolsa6lPref
+    }
+
     suspend fun buildDriverSettlements(businessDate: String): List<DriverSettlementDto> {
         val globalMotoRate = getAppConfigLong("moto_rental_rate", 3000L)
+        val deliverySurcharge = getAppConfigLong("botellon_delivery_surcharge", 1000L)
         val defaultPricing = resolvePartnerProductPricing(null, businessDate)
+        val productsMap = getEffectiveProductsForDate(businessDate).associateBy { it.code }
+        val botPref = productsMap[ProductCode.BOTELLON_AGUA]?.preferentialPrice ?: 4000L
+        val botPub = productsMap[ProductCode.BOTELLON_AGUA]?.publicPrice ?: 5000L
+        val botContainer = productsMap[ProductCode.BOTELLON_AGUA]?.containerPrice ?: 18000L
+        val hieloPref = productsMap[ProductCode.HIELO_3KG]?.preferentialPrice ?: 4500L
+        val hieloPub = productsMap[ProductCode.HIELO_3KG]?.publicPrice ?: 5000L
+        val pacaPref = productsMap[ProductCode.PACA_24]?.preferentialPrice ?: 5000L
+        val pacaPub = productsMap[ProductCode.PACA_24]?.publicPrice ?: 6000L
+        val bolsa6lPref = productsMap[ProductCode.BOLSA_6L]?.preferentialPrice ?: 1700L
+        val bolsa6lPub = productsMap[ProductCode.BOLSA_6L]?.publicPrice ?: 2000L
+
         val drivers = deliveryDao.getAllDrivers()
+        val allOrders = clientDao.getAllClientOrders()
         val result = mutableListOf<DriverSettlementDto>()
 
         for (d in drivers) {
             val dispatches = deliveryDao.getDispatchesForDriver(businessDate, d.id)
-            if (d.active != 1 && dispatches.isEmpty()) continue
+            val paidDeliveredOrders = allOrders.filter { o ->
+                val deliveryDate = if (o.updatedAt.length >= 10) o.updatedAt.substring(0, 10) else o.businessDate
+                o.assignedDriverId == d.id &&
+                    o.status == "entregado" &&
+                    deliveryDate == businessDate
+            }
+            if (d.active != 1 && dispatches.isEmpty() && paidDeliveredOrders.isEmpty()) continue
             val returns = deliveryDao.getReturnsForDriver(businessDate, d.id)
             val contracts = deliveryDao.getContractsForDriver(businessDate, d.id)
             val contractItems = if (contracts.isNotEmpty()) {
@@ -1223,7 +1801,66 @@ class OperationsRepository(private val db: AppDatabase) {
                 val stdUnitMargin = maxOf(0L, defPub - item.preferentialUnitPrice)
                 stdUnitMargin * item.quantity
             }
-            val driverGrossMargin = returnsDriverMargin - standardMarginInReturns + contractsDriverCommission
+
+            var paidDeliveriesPublicTotal = 0L
+            var paidDeliveriesProfit = 0L
+            var uncoveredDeliveriesProfit = 0L
+            var remBotEx = botellonesExchangeSold
+            var remBotNew = botellonesNewSold
+            var remHielo = hieloSold
+            var remPaca = pacasSold
+            var remBolsa6l = bolsas6lSold
+
+            for (o in paidDeliveredOrders.sortedBy { it.id }) {
+                val paid = o.paidAmount ?: o.totalAmount
+                val companyCost = o.botellonExchangeQty * botPref +
+                    o.botellonNewQty * (botPref + botContainer) +
+                    o.hieloQty * hieloPref +
+                    o.pacaQty * pacaPref +
+                    o.bolsa6lQty * bolsa6lPref
+                val orderProfit = if (o.paymentConfirmed == 1) o.driverProfit else (paid - companyCost)
+                paidDeliveriesPublicTotal += paid
+                paidDeliveriesProfit += orderProfit
+
+                val covBotEx = minOf(remBotEx, o.botellonExchangeQty)
+                remBotEx -= covBotEx
+                val covBotNew = minOf(remBotNew, o.botellonNewQty)
+                remBotNew -= covBotNew
+                val covHielo = minOf(remHielo, o.hieloQty)
+                remHielo -= covHielo
+                val covPaca = minOf(remPaca, o.pacaQty)
+                remPaca -= covPaca
+                val covBolsa6l = minOf(remBolsa6l, o.bolsa6lQty)
+                remBolsa6l -= covBolsa6l
+
+                val uncovUnits = (o.botellonExchangeQty - covBotEx) +
+                    (o.botellonNewQty - covBotNew) +
+                    (o.hieloQty - covHielo) +
+                    (o.pacaQty - covPaca) +
+                    (o.bolsa6lQty - covBolsa6l)
+
+                if (uncovUnits > 0) {
+                    val covUnits = covBotEx + covBotNew + covHielo + covPaca + covBolsa6l
+                    if (covUnits == 0) {
+                        uncoveredDeliveriesProfit += orderProfit
+                    } else {
+                        val covCompany = covBotEx * botPref +
+                            covBotNew * (botPref + botContainer) +
+                            covHielo * hieloPref +
+                            covPaca * pacaPref +
+                            covBolsa6l * bolsa6lPref
+                        val covStdPublic = covBotEx * (botPub + deliverySurcharge) +
+                            covBotNew * (botPub + deliverySurcharge + botContainer) +
+                            covHielo * hieloPub +
+                            covPaca * pacaPub +
+                            covBolsa6l * bolsa6lPub
+                        val covStdMargin = covStdPublic - covCompany
+                        uncoveredDeliveriesProfit += (orderProfit - covStdMargin)
+                    }
+                }
+            }
+
+            val driverGrossMargin = returnsDriverMargin - standardMarginInReturns + contractsDriverCommission + uncoveredDeliveriesProfit
             val regularProductsDue = maxOf(0L, totalCompanyProductsDue - contractsExcludedBaseTotal)
             val regularPublicSales = maxOf(0L, totalPublicSales - contractsExcludedPublicTotal)
             val netProductsDueToCompany = regularProductsDue - contractsDriverCommission
@@ -1282,7 +1919,11 @@ class OperationsRepository(private val db: AppDatabase) {
                     settled = settlement != null,
                     settlementId = settlement?.id,
                     settledByName = settlement?.settledByName,
-                    notes = settlement?.notes ?: ""
+                    notes = settlement?.notes ?: "",
+                    paidDeliveriesCount = paidDeliveredOrders.size,
+                    paidDeliveriesPublicTotal = paidDeliveriesPublicTotal,
+                    paidDeliveriesProfit = paidDeliveriesProfit,
+                    uncoveredDeliveriesProfit = uncoveredDeliveriesProfit
                 )
             )
         }
@@ -1729,10 +2370,19 @@ class OperationsRepository(private val db: AppDatabase) {
             status = status,
             assignedDriverId = assignedDriverId,
             assignedDriverName = assignedDriverName,
+            paymentConfirmed = paymentConfirmed == 1,
+            paidAmount = paidAmount,
+            driverProfit = driverProfit,
             notes = notes,
             createdAt = createdAt,
             updatedAt = updatedAt
         )
+    }
+
+    private fun requireJefeAccountManager(actor: AuthUser) {
+        if (actor.role != UserRole.JEFE) {
+            throw DomainValidationException("Esta acción sobre cuentas es exclusiva del Jefe.")
+        }
     }
 
     private fun requireClientManager(actor: AuthUser) {
@@ -1785,6 +2435,9 @@ class OperationsRepository(private val db: AppDatabase) {
         longitude: Double? = null
     ): Long {
         requireClientManager(actor)
+        if (createAccount && actor.role != UserRole.JEFE) {
+            throw DomainValidationException("Solo el Jefe puede crear cuentas de acceso.")
+        }
         val cleanName = fullName.trim()
         val cleanPhone = phone.trim()
         val cleanAddress = address.trim()
@@ -1863,7 +2516,7 @@ class OperationsRepository(private val db: AppDatabase) {
         username: String,
         password: String
     ) {
-        requireClientManager(actor)
+        requireJefeAccountManager(actor)
         val customer = clientDao.getCustomerById(customerId)
             ?: throw DomainValidationException("Cliente no encontrado.")
         if (customer.linkedUserId != null) {
@@ -1911,7 +2564,7 @@ class OperationsRepository(private val db: AppDatabase) {
     }
 
     suspend fun toggleCustomerActive(actor: AuthUser, customerId: Long, active: Boolean) {
-        requireClientManager(actor)
+        requireJefeAccountManager(actor)
         val customer = clientDao.getCustomerById(customerId)
             ?: throw DomainValidationException("Cliente no encontrado.")
         val now = ColombiaTime.nowTimestamp()
@@ -1932,6 +2585,127 @@ class OperationsRepository(private val db: AppDatabase) {
                     entityType = "customers",
                     entityId = customer.id.toString(),
                     summary = "Cliente ${customer.fullName} marcado como ${if (active) "Activo" else "Inactivo"}",
+                    amountCop = null,
+                    businessDate = ColombiaTime.today(),
+                    createdAt = now
+                )
+            )
+        }
+    }
+
+    suspend fun updateCustomer(
+        actor: AuthUser,
+        customerId: Long,
+        fullName: String,
+        phone: String,
+        address: String,
+        neighborhood: String,
+        notes: String,
+        active: Boolean,
+        username: String? = null,
+        newPassword: String? = null
+    ) {
+        requireJefeAccountManager(actor)
+        val customer = clientDao.getCustomerById(customerId)
+            ?: throw DomainValidationException("Cliente no encontrado.")
+        val cleanName = fullName.trim()
+        val cleanPhone = phone.trim()
+        val cleanAddress = address.trim()
+        if (cleanName.length < 3) {
+            throw DomainValidationException("El nombre debe tener mínimo 3 caracteres.")
+        }
+        if (cleanPhone.length < 7) {
+            throw DomainValidationException("Ingrese un teléfono válido.")
+        }
+        if (cleanAddress.length < 5) {
+            throw DomainValidationException("Ingrese una dirección válida.")
+        }
+        val activeInt = if (active) 1 else 0
+        val now = ColombiaTime.nowTimestamp()
+        db.withTransaction {
+            clientDao.updateCustomer(
+                customer.copy(
+                    fullName = cleanName,
+                    phone = cleanPhone,
+                    address = cleanAddress,
+                    neighborhood = neighborhood.trim(),
+                    notes = notes.trim(),
+                    active = activeInt
+                )
+            )
+            customer.linkedUserId?.let { uid ->
+                coreDao.getUserById(uid)?.let { u ->
+                    val updatedUser = if (!username.isNullOrBlank()) {
+                        val cleanUser = username.trim().lowercase()
+                        if (!Regex("^[a-zA-Z0-9_.-]{3,32}$").matches(cleanUser)) {
+                            throw DomainValidationException("Usuario inválido (3-32 caracteres).")
+                        }
+                        val taken = coreDao.getUserByUsername(cleanUser)
+                        if (taken != null && taken.id != u.id) {
+                            throw DomainValidationException("El usuario '$cleanUser' ya está registrado.")
+                        }
+                        cleanUser
+                    } else {
+                        u.username
+                    }
+                    val updatedHash = if (!newPassword.isNullOrBlank()) {
+                        if (newPassword.length < 8) {
+                            throw DomainValidationException("La contraseña debe tener mínimo 8 caracteres.")
+                        }
+                        SecurityUtils.hashPassword(newPassword)
+                    } else {
+                        u.passwordHash
+                    }
+                    coreDao.updateUser(
+                        u.copy(
+                            fullName = cleanName,
+                            username = updatedUser,
+                            active = activeInt,
+                            passwordHash = updatedHash
+                        )
+                    )
+                }
+            }
+            coreDao.insertActivityLog(
+                ActivityLogEntity(
+                    userId = actor.id,
+                    userName = actor.fullName,
+                    userRole = actor.role.key,
+                    actionType = "actualizar_cliente",
+                    entityType = "customers",
+                    entityId = customer.id.toString(),
+                    summary = "Cliente actualizado: $cleanName ($cleanPhone)",
+                    amountCop = null,
+                    businessDate = ColombiaTime.today(),
+                    createdAt = now
+                )
+            )
+        }
+    }
+
+    suspend fun deleteCustomer(actor: AuthUser, customerId: Long) {
+        requireJefeAccountManager(actor)
+        val customer = clientDao.getCustomerById(customerId)
+            ?: throw DomainValidationException("Cliente no encontrado.")
+        val now = ColombiaTime.nowTimestamp()
+        db.withTransaction {
+            customer.linkedUserId?.let { uid ->
+                if (uid == actor.id) {
+                    throw DomainValidationException("No puede eliminar su propia cuenta en sesión.")
+                }
+                coreDao.deleteResetTokensForUser(uid)
+                coreDao.deleteUserById(uid)
+            }
+            clientDao.deleteCustomerById(customerId)
+            coreDao.insertActivityLog(
+                ActivityLogEntity(
+                    userId = actor.id,
+                    userName = actor.fullName,
+                    userRole = actor.role.key,
+                    actionType = "eliminar_cliente",
+                    entityType = "customers",
+                    entityId = customerId.toString(),
+                    summary = "Cliente y cuenta eliminados: ${customer.fullName}",
                     amountCop = null,
                     businessDate = ColombiaTime.today(),
                     createdAt = now
@@ -2095,10 +2869,11 @@ class OperationsRepository(private val db: AppDatabase) {
             throw DomainValidationException("El precio del botellón nuevo aún no está definido.")
         }
 
-        val botWaterPrice = botProd.publicPrice ?: 5000L
+        val deliverySurcharge = getAppConfigLong("botellon_delivery_surcharge", 1000L)
+        val botWaterPrice = (botProd.publicPrice ?: 5000L) + deliverySurcharge
         val botContainerPrice = botProd.containerPrice ?: 0L
         val hieloPrice = hieloProd.publicPrice ?: 5000L
-        val pacaPrice = pacaProd.publicPrice ?: 0L
+        val pacaPrice = pacaProd.publicPrice ?: 6000L
         val bolsa6lPrice = bolsaProd.publicPrice ?: 2000L
 
         val totalAmount = botellonExchangeQty * botWaterPrice +
@@ -2196,7 +2971,9 @@ class OperationsRepository(private val db: AppDatabase) {
         actor: AuthUser,
         orderId: Long,
         nextStatus: String,
-        driverId: Long? = null
+        driverId: Long? = null,
+        paidAmountOverride: Long? = null,
+        paymentNote: String? = null
     ) {
         val order = clientDao.getOrderById(orderId)
             ?: throw DomainValidationException("Pedido #$orderId no encontrado.")
@@ -2257,12 +3034,37 @@ class OperationsRepository(private val db: AppDatabase) {
             else -> order.assignedDriverName
         }
 
+        val deliveryDate = if (now.length >= 10) now.substring(0, 10) else order.businessDate
+        var isPaymentConfirmed = order.paymentConfirmed
+        var finalPaidAmount = order.paidAmount
+        var computedDriverProfit = order.driverProfit
+        var finalNotes = order.notes
+
+        if (nextStatus == "entregado") {
+            val paid = paidAmountOverride ?: order.totalAmount
+            if (paid < 0L) {
+                throw DomainValidationException("El valor pagado por el cliente no puede ser negativo.")
+            }
+            val companyCost = computeOrderCompanyCost(order, deliveryDate)
+            isPaymentConfirmed = 1
+            finalPaidAmount = paid
+            computedDriverProfit = paid - companyCost
+            val extraNote = paymentNote?.trim().orEmpty()
+            if (extraNote.isNotBlank()) {
+                finalNotes = if (finalNotes.isBlank()) extraNote else "$finalNotes · $extraNote"
+            }
+        }
+
         db.withTransaction {
             clientDao.updateOrder(
                 order.copy(
                     status = nextStatus,
                     assignedDriverId = finalDriverId,
                     assignedDriverName = finalDriverName,
+                    paymentConfirmed = isPaymentConfirmed,
+                    paidAmount = finalPaidAmount,
+                    driverProfit = computedDriverProfit,
+                    notes = finalNotes,
                     updatedAt = now
                 )
             )
@@ -2274,12 +3076,19 @@ class OperationsRepository(private val db: AppDatabase) {
                     actionType = "actualizar_pedido_cliente",
                     entityType = "client_orders",
                     entityId = order.id.toString(),
-                    summary = "Pedido #${order.id} actualizado a $nextStatus${finalDriverName?.let { " (Domiciliario: $it)" } ?: ""}",
-                    amountCop = order.totalAmount,
+                    summary = if (nextStatus == "entregado") {
+                        "Pedido #${order.id} entregado y pagado (${finalPaidAmount ?: order.totalAmount} COP, ganancia dom. $computedDriverProfit COP)${finalDriverName?.let { " · $it" } ?: ""}"
+                    } else {
+                        "Pedido #${order.id} actualizado a $nextStatus${finalDriverName?.let { " (Domiciliario: $it)" } ?: ""}"
+                    },
+                    amountCop = if (nextStatus == "entregado") (finalPaidAmount ?: order.totalAmount) else order.totalAmount,
                     businessDate = order.businessDate,
                     createdAt = now
                 )
             )
+            if (nextStatus == "entregado" && finalDriverId != null) {
+                syncSettlementIfPresent(deliveryDate, finalDriverId)
+            }
         }
     }
 }

@@ -47,7 +47,9 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.model.ActivityLogDto
 import com.example.model.AuthUser
+import com.example.model.CustomerDto
 import com.example.model.DriverDto
+import com.example.model.EmployeeDto
 import com.example.model.PasswordResetTokenDto
 import com.example.model.PermissionKey
 import com.example.model.ROLE_DEFAULT_PERMISSIONS
@@ -55,11 +57,13 @@ import com.example.model.ReportSummaryDto
 import com.example.model.UserAdminDto
 import com.example.model.UserRole
 import com.example.ui.components.AguaCard
+import com.example.ui.components.BadgeTone
 import com.example.ui.components.InfoBanner
 import com.example.ui.components.KeyValueRow
 import com.example.ui.components.KpiCard
 import com.example.ui.components.NumberInputField
 import com.example.ui.components.SectionHeader
+import com.example.ui.components.StatusBadge
 import com.example.ui.theme.CyanDark
 import com.example.ui.theme.CyanPrimary
 import com.example.ui.theme.EmeraldBg
@@ -78,6 +82,8 @@ fun ReportsAuditScreen(
     auditLogs: List<ActivityLogDto>,
     usersAdmin: List<UserAdminDto>,
     drivers: List<DriverDto>,
+    customers: List<CustomerDto> = emptyList(),
+    employees: List<EmployeeDto> = emptyList(),
     lastResetToken: PasswordResetTokenDto?,
     isBusy: Boolean,
     onSelectReportPeriod: (String) -> Unit,
@@ -97,13 +103,108 @@ fun ReportsAuditScreen(
         clientAddress: String,
         clientNeighborhood: String
     ) -> Unit,
+    onUpdateUserAccount: (
+        targetId: Long,
+        fullName: String,
+        username: String,
+        role: UserRole,
+        permissions: Set<PermissionKey>,
+        active: Boolean,
+        newPassword: String?,
+        driverDoc: String?,
+        driverPhone: String?,
+        driverPlate: String?,
+        driverMotoRate: Long?,
+        updateDriverMotoRate: Boolean,
+        clientPhone: String?,
+        clientAddress: String?,
+        clientNeighborhood: String?,
+        clientNotes: String?,
+        employeePosition: String?,
+        employeePhone: String?,
+        employeeSalary: Long?
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
+    onDeleteUserAccount: (targetId: Long) -> Unit = {},
     onToggleUserActive: (targetId: Long, active: Boolean) -> Unit,
     onGenerateRecoveryToken: (targetUserId: Long) -> Unit,
     onClearResetToken: () -> Unit
 ) {
     val isJefe = user.role == UserRole.JEFE
-    val tabs = if (isJefe) listOf("Reportes Financieros", "Bitácora de Auditoría", "Usuarios y Permisos") else listOf("Bitácora de Actividad")
+    val tabs = if (isJefe) {
+        listOf("Reportes Financieros", "Bitácora de Auditoría", "Equipo y Permisos", "Cuentas de Clientes")
+    } else {
+        listOf("Bitácora de Actividad")
+    }
     var selectedTab by remember { mutableIntStateOf(0) }
+
+    var detailTargetUser by remember { mutableStateOf<UserAdminDto?>(null) }
+    var editTargetUser by remember { mutableStateOf<UserAdminDto?>(null) }
+    var deleteTargetUser by remember { mutableStateOf<UserAdminDto?>(null) }
+
+    val driverByUserId = remember(drivers) { drivers.filter { it.linkedUserId != null }.associateBy { it.linkedUserId!! } }
+    val customerByUserId = remember(customers) { customers.filter { it.linkedUserId != null }.associateBy { it.linkedUserId!! } }
+    val employeeByUserId = remember(employees) { employees.filter { it.linkedUserId != null }.associateBy { it.linkedUserId!! } }
+
+    val staffUsers = remember(usersAdmin) { usersAdmin.filter { it.role != UserRole.CLIENTE } }
+    val clientUsers = remember(usersAdmin) { usersAdmin.filter { it.role == UserRole.CLIENTE } }
+
+    detailTargetUser?.let { target ->
+        AccountDetailDialog(
+            user = target,
+            linkedDriver = driverByUserId[target.id],
+            linkedCustomer = customerByUserId[target.id],
+            linkedEmployee = employeeByUserId[target.id],
+            onDismiss = { detailTargetUser = null }
+        )
+    }
+
+    editTargetUser?.let { target ->
+        EditAccountDialog(
+            currentUserId = user.id,
+            user = target,
+            linkedDriver = driverByUserId[target.id],
+            linkedCustomer = customerByUserId[target.id],
+            linkedEmployee = employeeByUserId[target.id],
+            onDismiss = { editTargetUser = null },
+            onSave = { fullName, username, role, permissions, active, newPassword, dDoc, dPhone, dPlate, dRate, updateDRate, cPhone, cAddr, cNeigh, cNotes, ePos, ePhone, eSal ->
+                onUpdateUserAccount(
+                    target.id,
+                    fullName,
+                    username,
+                    role,
+                    permissions,
+                    active,
+                    newPassword,
+                    dDoc,
+                    dPhone,
+                    dPlate,
+                    dRate,
+                    updateDRate,
+                    cPhone,
+                    cAddr,
+                    cNeigh,
+                    cNotes,
+                    ePos,
+                    ePhone,
+                    eSal
+                )
+                editTargetUser = null
+            }
+        )
+    }
+
+    deleteTargetUser?.let { target ->
+        DeleteAccountConfirmDialog(
+            title = "Eliminar Cuenta",
+            accountName = "${target.fullName} (@${target.username} · ${target.role.label})",
+            detailText = "Se revocará permanentemente el acceso de esta cuenta al sistema. Los registros históricos de ventas o viajes se mantendrán intactos.",
+            onDismiss = { deleteTargetUser = null },
+            onConfirm = {
+                onDeleteUserAccount(target.id)
+                deleteTargetUser = null
+            }
+        )
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         if (tabs.size > 1) {
@@ -112,7 +213,8 @@ fun ReportsAuditScreen(
                     Tab(
                         selected = selectedTab == idx,
                         onClick = { selectedTab = idx },
-                        text = { Text(title, fontWeight = if (selectedTab == idx) FontWeight.Bold else FontWeight.Medium) }
+                        text = { Text(title, fontWeight = if (selectedTab == idx) FontWeight.Bold else FontWeight.Medium) },
+                        modifier = Modifier.testTag("reports_tab_$idx")
                     )
                 }
             }
@@ -133,12 +235,45 @@ fun ReportsAuditScreen(
                     1 -> AuditLogSection(auditLogs)
                     2 -> UsersManagementSection(
                         currentUser = user,
-                        users = usersAdmin,
+                        users = staffUsers,
                         drivers = drivers,
                         lastToken = lastResetToken,
                         isBusy = isBusy,
                         onCreateUser = onCreateUser,
+                        onViewUser = { detailTargetUser = it },
+                        onEditUser = { editTargetUser = it },
                         onToggleUserActive = onToggleUserActive,
+                        onDeleteUser = { deleteTargetUser = it },
+                        onGenerateToken = onGenerateRecoveryToken,
+                        onClearToken = onClearResetToken
+                    )
+                    3 -> ClientAccountsManagementSection(
+                        clientUsers = clientUsers,
+                        customers = customers,
+                        lastToken = lastResetToken,
+                        isBusy = isBusy,
+                        onCreateClientAccount = { name, uname, pass, phone, addr, neigh ->
+                            onCreateUser(
+                                name,
+                                uname,
+                                pass,
+                                UserRole.CLIENTE,
+                                emptySet(),
+                                null,
+                                false,
+                                "",
+                                "",
+                                "",
+                                null,
+                                phone,
+                                addr,
+                                neigh
+                            )
+                        },
+                        onViewUser = { detailTargetUser = it },
+                        onEditUser = { editTargetUser = it },
+                        onToggleUserActive = onToggleUserActive,
+                        onDeleteUser = { deleteTargetUser = it },
                         onGenerateToken = onGenerateRecoveryToken,
                         onClearToken = onClearResetToken
                     )
@@ -234,7 +369,10 @@ private fun UsersManagementSection(
     lastToken: PasswordResetTokenDto?,
     isBusy: Boolean,
     onCreateUser: (String, String, String, UserRole, Set<PermissionKey>, Long?, Boolean, String, String, String, Long?, String, String, String) -> Unit,
+    onViewUser: (UserAdminDto) -> Unit,
+    onEditUser: (UserAdminDto) -> Unit,
     onToggleUserActive: (Long, Boolean) -> Unit,
+    onDeleteUser: (UserAdminDto) -> Unit,
     onGenerateToken: (Long) -> Unit,
     onClearToken: () -> Unit
 ) {
@@ -299,7 +437,7 @@ private fun UsersManagementSection(
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            listOf(UserRole.ADMIN_SEMANA, UserRole.ADMIN_DOMINGO, UserRole.OPERARIO, UserRole.DOMICILIARIO, UserRole.CLIENTE).forEach { r ->
+            listOf(UserRole.ADMIN_SEMANA, UserRole.ADMIN_DOMINGO, UserRole.OPERARIO, UserRole.DOMICILIARIO).forEach { r ->
                 FilterChip(
                     selected = selectedRole == r,
                     onClick = { selectedRole = r },
@@ -309,8 +447,7 @@ private fun UsersManagementSection(
                                 UserRole.ADMIN_SEMANA -> "Admin Sem."
                                 UserRole.ADMIN_DOMINGO -> "Admin Dom."
                                 UserRole.OPERARIO -> "Operario"
-                                UserRole.DOMICILIARIO -> "Domic."
-                                else -> "Cliente"
+                                else -> "Domic."
                             }
                         )
                     }
@@ -417,19 +554,23 @@ private fun UsersManagementSection(
     }
 
     AguaCard {
-        SectionHeader(title = "Usuarios y Control de Acceso (${users.size})", icon = Icons.Default.ManageAccounts)
+        SectionHeader(
+            title = "Equipo, Administradores y Jefe (${users.size})",
+            subtitle = "Los clientes se visualizan en el apartado 'Cuentas de Clientes'",
+            icon = Icons.Default.ManageAccounts
+        )
         Spacer(modifier = Modifier.height(8.dp))
         val driverByUserId = remember(drivers) { drivers.filter { it.linkedUserId != null }.associateBy { it.linkedUserId!! } }
         users.forEachIndexed { idx, u ->
-            if (idx > 0) HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (idx > 0) HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("${u.fullName} (@${u.username})", style = MaterialTheme.typography.titleSmall, color = IndigoNavy)
+                        Text("${u.fullName} (@${u.username})", style = MaterialTheme.typography.titleSmall, color = IndigoNavy, fontWeight = FontWeight.Bold)
                         Text(u.role.label, style = MaterialTheme.typography.bodySmall, color = Slate600)
                         if (u.role == UserRole.DOMICILIARIO) {
                             val linked = driverByUserId[u.id]
@@ -444,15 +585,26 @@ private fun UsersManagementSection(
                             )
                         }
                     }
-                    if (u.id != currentUser.id) {
-                        Switch(
-                            checked = u.active,
-                            onCheckedChange = { onToggleUserActive(u.id, it) }
-                        )
-                    }
+                    StatusBadge(
+                        text = if (u.active) "ACTIVA" else "INACTIVA",
+                        tone = if (u.active) BadgeTone.SUCCESS else BadgeTone.ERROR
+                    )
                 }
+
+                AccountActionButtonsRow(
+                    accountActive = u.active,
+                    canDeactivateOrDelete = u.id != currentUser.id,
+                    isBusy = isBusy,
+                    testPrefix = "staff_user_${u.id}",
+                    onView = { onViewUser(u) },
+                    onEdit = { onEditUser(u) },
+                    onToggleActive = { onToggleUserActive(u.id, !u.active) },
+                    onDelete = { onDeleteUser(u) }
+                )
+
                 OutlinedButton(
                     onClick = { onGenerateToken(u.id) },
+                    enabled = !isBusy,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text("Generar Código de Recuperación (15 min)", fontFamily = JetBrainsMonoFont)

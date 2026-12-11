@@ -10,16 +10,13 @@ class AguaReminderWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
-        if (!HydrationNotificationHelper.isEnabled(applicationContext)) {
-            return Result.success()
+        if (HydrationNotificationHelper.canSendRandomNotificationNow(applicationContext)) {
+            HydrationNotificationHelper.showPlayfulNotification(applicationContext)
         }
-        if (!HydrationNotificationHelper.hasNotificationPermission(applicationContext)) {
-            return Result.success()
-        }
-        if (!HydrationNotificationHelper.isDaytimeInColombia()) {
-            return Result.success()
-        }
-        HydrationNotificationHelper.showPlayfulNotification(applicationContext, isTest = false)
+        HydrationNotificationHelper.scheduleNextRandomReminder(
+            context = applicationContext,
+            forceReschedule = true
+        )
         return Result.success()
     }
 }

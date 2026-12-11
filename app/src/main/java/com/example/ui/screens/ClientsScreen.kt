@@ -80,6 +80,7 @@ import com.example.util.LocationAndRouteUtils
 fun ClientsScreen(
     user: AuthUser,
     products: List<ProductDto>,
+    deliverySurcharge: Long = 1000L,
     customers: List<CustomerDto>,
     orders: List<ClientOrderDto>,
     drivers: List<DriverDto>,
@@ -98,6 +99,18 @@ fun ClientsScreen(
     ) -> Unit,
     onCreateAccountForCustomer: (customerId: Long, username: String, password: String) -> Unit,
     onToggleCustomerActive: (customerId: Long, active: Boolean) -> Unit,
+    onUpdateCustomer: (
+        customerId: Long,
+        fullName: String,
+        phone: String,
+        address: String,
+        neighborhood: String,
+        notes: String,
+        active: Boolean,
+        username: String?,
+        newPassword: String?
+    ) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
+    onDeleteCustomer: (customerId: Long) -> Unit = {},
     onCreateOrder: (
         customerId: Long?,
         botEx: Int,
@@ -154,6 +167,7 @@ fun ClientsScreen(
                 ClientOrdersTab(
                     isJefe = isJefe,
                     products = products,
+                    deliverySurcharge = deliverySurcharge,
                     customers = customers,
                     orders = orders,
                     drivers = drivers,
@@ -163,11 +177,14 @@ fun ClientsScreen(
                 )
             } else {
                 CustomersDirectoryTab(
+                    isJefe = isJefe,
                     customers = customers,
                     isBusy = isBusy,
                     onCreateCustomer = onCreateCustomer,
                     onCreateAccountForCustomer = onCreateAccountForCustomer,
-                    onToggleCustomerActive = onToggleCustomerActive
+                    onToggleCustomerActive = onToggleCustomerActive,
+                    onUpdateCustomer = onUpdateCustomer,
+                    onDeleteCustomer = onDeleteCustomer
                 )
             }
         }
@@ -178,6 +195,7 @@ fun ClientsScreen(
 private fun ClientOrdersTab(
     isJefe: Boolean,
     products: List<ProductDto>,
+    deliverySurcharge: Long = 1000L,
     customers: List<CustomerDto>,
     orders: List<ClientOrderDto>,
     drivers: List<DriverDto>,
@@ -207,10 +225,10 @@ private fun ClientOrdersTab(
     var notes by remember { mutableStateOf("") }
 
     val productsMap = remember(products) { products.associateBy { it.code } }
-    val botPub = productsMap[ProductCode.BOTELLON_AGUA]?.publicPrice ?: 5000L
+    val botPub = (productsMap[ProductCode.BOTELLON_AGUA]?.publicPrice ?: 5000L) + deliverySurcharge
     val botCont = productsMap[ProductCode.BOTELLON_AGUA]?.containerPrice ?: 18000L
     val hieloPub = productsMap[ProductCode.HIELO_3KG]?.publicPrice ?: 5000L
-    val pacaPub = productsMap[ProductCode.PACA_24]?.publicPrice ?: 0L
+    val pacaPub = productsMap[ProductCode.PACA_24]?.publicPrice ?: 6000L
     val bolsaPub = productsMap[ProductCode.BOLSA_6L]?.publicPrice ?: 2000L
 
     val estimatedTotal = (botEx.toIntOrNull() ?: 0) * botPub +
@@ -400,6 +418,13 @@ private fun ClientOrdersTab(
                 }
                 Spacer(modifier = Modifier.height(8.dp))
                 KeyValueRow("Total estimado pedido", Formatters.formatCOP(estimatedTotal), EmeraldOk, bold = true)
+                if ((botEx.toIntOrNull() ?: 0) + (botNew.toIntOrNull() ?: 0) > 0) {
+                    Text(
+                        text = "Incluye ${Formatters.formatCOP(deliverySurcharge)} de domicilio por cada botellón.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Slate600
+                    )
+                }
                 Spacer(modifier = Modifier.height(8.dp))
                 Button(
                     onClick = {
@@ -556,18 +581,21 @@ private fun ClientOrdersTab(
 
 @Composable
 private fun CustomersDirectoryTab(
+    isJefe: Boolean,
     customers: List<CustomerDto>,
     isBusy: Boolean,
     onCreateCustomer: (String, String, String, String, String, Boolean, String, String, Double?, Double?) -> Unit,
     onCreateAccountForCustomer: (Long, String, String) -> Unit,
-    onToggleCustomerActive: (Long, Boolean) -> Unit
+    onToggleCustomerActive: (Long, Boolean) -> Unit,
+    onUpdateCustomer: (Long, String, String, String, String, String, Boolean, String?, String?) -> Unit,
+    onDeleteCustomer: (Long) -> Unit
 ) {
     var fullName by remember { mutableStateOf("") }
     var phone by remember { mutableStateOf("") }
     var address by remember { mutableStateOf("") }
     var neighborhood by remember { mutableStateOf("") }
     var notes by remember { mutableStateOf("") }
-    var createAccount by remember { mutableStateOf(true) }
+    var createAccount by remember(isJefe) { mutableStateOf(isJefe) }
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var customerLat by remember { mutableStateOf<Double?>(null) }
@@ -575,6 +603,41 @@ private fun CustomersDirectoryTab(
     var showCustomerMapPicker by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var accountDialogCustomer by remember { mutableStateOf<CustomerDto?>(null) }
+    var detailDialogCustomer by remember { mutableStateOf<CustomerDto?>(null) }
+    var editDialogCustomer by remember { mutableStateOf<CustomerDto?>(null) }
+    var deleteDialogCustomer by remember { mutableStateOf<CustomerDto?>(null) }
+
+    detailDialogCustomer?.let { target ->
+        CustomerDetailDialog(
+            customer = target,
+            showAccountInfo = isJefe,
+            onDismiss = { detailDialogCustomer = null }
+        )
+    }
+
+    editDialogCustomer?.let { target ->
+        EditCustomerDialog(
+            customer = target,
+            onDismiss = { editDialogCustomer = null },
+            onSave = { name, ph, addr, neigh, nts, act, usr, pass ->
+                onUpdateCustomer(target.id, name, ph, addr, neigh, nts, act, usr, pass)
+                editDialogCustomer = null
+            }
+        )
+    }
+
+    deleteDialogCustomer?.let { target ->
+        DeleteAccountConfirmDialog(
+            title = "Eliminar Cliente",
+            accountName = target.fullName + (target.linkedUsername?.let { " (@$it)" } ?: ""),
+            detailText = "Se eliminará el perfil del cliente y su cuenta de acceso en la app si tiene una vinculada.",
+            onDismiss = { deleteDialogCustomer = null },
+            onConfirm = {
+                onDeleteCustomer(target.id)
+                deleteDialogCustomer = null
+            }
+        )
+    }
 
     if (showCustomerMapPicker) {
         LocationPickerMapDialog(
@@ -685,40 +748,42 @@ private fun CustomersDirectoryTab(
                 modifier = Modifier.weight(1f)
             )
         }
-        Spacer(modifier = Modifier.height(8.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Crear cuenta de acceso en la app", style = MaterialTheme.typography.titleSmall, color = IndigoNavy)
-                Text("Permite que el cliente ingrese y haga pedidos por sí mismo", style = MaterialTheme.typography.bodySmall, color = Slate600)
+        if (isJefe) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Crear cuenta de acceso en la app", style = MaterialTheme.typography.titleSmall, color = IndigoNavy)
+                    Text("Permite que el cliente ingrese y haga pedidos por sí mismo", style = MaterialTheme.typography.bodySmall, color = Slate600)
+                }
+                Switch(
+                    checked = createAccount,
+                    onCheckedChange = { createAccount = it },
+                    modifier = Modifier.testTag("new_customer_account_switch")
+                )
             }
-            Switch(
-                checked = createAccount,
-                onCheckedChange = { createAccount = it },
-                modifier = Modifier.testTag("new_customer_account_switch")
-            )
-        }
-        if (createAccount) {
-            Spacer(modifier = Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = username,
-                    onValueChange = { username = it },
-                    label = { Text("Usuario") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f).testTag("new_customer_username_input")
-                )
-                OutlinedTextField(
-                    value = password,
-                    onValueChange = { password = it },
-                    label = { Text("Contraseña (8+)") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    singleLine = true,
-                    modifier = Modifier.weight(1f).testTag("new_customer_password_input")
-                )
+            if (createAccount) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = username,
+                        onValueChange = { username = it },
+                        label = { Text("Usuario") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f).testTag("new_customer_username_input")
+                    )
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = { Text("Contraseña (8+)") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f).testTag("new_customer_password_input")
+                    )
+                }
             }
         }
         Spacer(modifier = Modifier.height(6.dp))
@@ -734,9 +799,10 @@ private fun CustomersDirectoryTab(
             )
         }
         Spacer(modifier = Modifier.height(10.dp))
+        val effectiveCreateAccount = isJefe && createAccount
         Button(
             onClick = {
-                onCreateCustomer(fullName, phone, address, neighborhood, notes, createAccount, username, password, customerLat, customerLng)
+                onCreateCustomer(fullName, phone, address, neighborhood, notes, effectiveCreateAccount, username, password, customerLat, customerLng)
                 fullName = ""
                 phone = ""
                 address = ""
@@ -748,7 +814,7 @@ private fun CustomersDirectoryTab(
                 customerLng = null
             },
             enabled = !isBusy && fullName.trim().length >= 3 && phone.trim().length >= 7 && address.trim().length >= 5 &&
-                (!createAccount || (username.trim().length >= 3 && password.length >= 8)),
+                (!effectiveCreateAccount || (username.trim().length >= 3 && password.length >= 8)),
             colors = ButtonDefaults.buttonColors(containerColor = CyanPrimary),
             modifier = Modifier.fillMaxWidth().height(48.dp).testTag("create_customer_button")
         ) {
@@ -797,23 +863,44 @@ private fun CustomersDirectoryTab(
                                 color = Slate600
                             )
                         }
-                        Switch(
-                            checked = c.active,
-                            onCheckedChange = { onToggleCustomerActive(c.id, it) }
-                        )
+                        if (isJefe) {
+                            StatusBadge(
+                                text = if (c.active) "ACTIVO" else "DESACTIVADO",
+                                tone = if (c.active) BadgeTone.SUCCESS else BadgeTone.ERROR
+                            )
+                        }
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (c.linkedUsername != null) {
-                            StatusBadge("Cuenta app: @${c.linkedUsername}", BadgeTone.INFO)
-                        } else {
-                            StatusBadge("Sin cuenta app", BadgeTone.NEUTRAL)
-                            OutlinedButton(onClick = { accountDialogCustomer = c }) {
-                                Text("Crear Cuenta App")
+                    if (isJefe) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (c.linkedUsername != null) {
+                                StatusBadge("Cuenta app: @${c.linkedUsername}", BadgeTone.INFO)
+                            } else {
+                                StatusBadge("Sin cuenta app", BadgeTone.NEUTRAL)
+                                OutlinedButton(onClick = { accountDialogCustomer = c }) {
+                                    Text("Crear Cuenta App")
+                                }
                             }
+                        }
+                        AccountActionButtonsRow(
+                            accountActive = c.active,
+                            canDeactivateOrDelete = true,
+                            isBusy = isBusy,
+                            testPrefix = "customer_${c.id}",
+                            onView = { detailDialogCustomer = c },
+                            onEdit = { editDialogCustomer = c },
+                            onToggleActive = { onToggleCustomerActive(c.id, !c.active) },
+                            onDelete = { deleteDialogCustomer = c }
+                        )
+                    } else {
+                        OutlinedButton(
+                            onClick = { detailDialogCustomer = c },
+                            modifier = Modifier.testTag("customer_${c.id}_basic_info_btn")
+                        ) {
+                            Text("Ver info entrega")
                         }
                     }
                 }

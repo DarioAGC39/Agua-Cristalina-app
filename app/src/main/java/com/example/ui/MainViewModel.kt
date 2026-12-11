@@ -80,6 +80,7 @@ data class AppUiState(
     val priceHistory: List<PriceHistoryItemDto> = emptyList(),
     val motoRentalRate: Long = 3000L,
     val cashBaseAmount: Long = 50000L,
+    val botellonDeliverySurcharge: Long = 1000L,
     val materialsRecord: MaterialsDailyDto? = null,
     val chemicals: List<ChemicalStatusDto> = emptyList(),
     val supplyRequests: List<SupplyRequestDto> = emptyList(),
@@ -95,7 +96,8 @@ data class AppUiState(
     val usersAdmin: List<UserAdminDto> = emptyList(),
     val customers: List<CustomerDto> = emptyList(),
     val clientOrders: List<ClientOrderDto> = emptyList(),
-    val lastGeneratedResetToken: PasswordResetTokenDto? = null
+    val lastGeneratedResetToken: PasswordResetTokenDto? = null,
+    val purchaseThankYouVoiceEventId: Long = 0L
 )
 
 class MainViewModel(
@@ -116,6 +118,10 @@ class MainViewModel(
 
     fun clearMessage() {
         _uiState.update { it.copy(message = null, isError = false) }
+    }
+
+    fun clearPurchaseThankYouVoiceEvent() {
+        _uiState.update { it.copy(purchaseThankYouVoiceEventId = 0L) }
     }
 
     private fun showSuccess(msg: String) {
@@ -264,6 +270,7 @@ class MainViewModel(
                 val priceHist = if (isJefe) opsRepo.getPriceHistory() else emptyList()
                 val motoRate = opsRepo.getAppConfigLong("moto_rental_rate", 3000L)
                 val cashBase = opsRepo.getAppConfigLong("cash_base_amount", 50000L)
+                val deliverySurcharge = opsRepo.getAppConfigLong("botellon_delivery_surcharge", 1000L)
                 val (monthlyRows, monthlyContracts) = if (isJefe) opsRepo.getMonthlyPartnerSummary(freshUser, month, null) else (emptyList<PartnerCompanyMonthlyRowDto>() to emptyList<DriverContractDto>())
                 val purchases = if (isJefe) pfRepo.getPurchases(freshUser, month) else emptyList()
                 val salaryPayments = if (isJefe) pfRepo.getSalaryPayments(freshUser) else emptyList()
@@ -293,6 +300,7 @@ class MainViewModel(
                         priceHistory = priceHist,
                         motoRentalRate = motoRate,
                         cashBaseAmount = cashBase,
+                        botellonDeliverySurcharge = deliverySurcharge,
                         materialsRecord = matRecord,
                         chemicals = chemicals,
                         supplyRequests = supplyReqs,
@@ -366,6 +374,13 @@ class MainViewModel(
         }
     }
 
+    fun updateDirectSale(saleId: Long, botEx: Int, botNew: Int, hielo: Int, paca: Int, bolsa6l: Int, notes: String) {
+        val user = _uiState.value.currentUser ?: return
+        runAction("Venta directa actualizada.") {
+            opsRepo.updateDirectSale(user, saleId, botEx, botNew, hielo, paca, bolsa6l, notes)
+        }
+    }
+
     fun createDriver(
         name: String,
         doc: String,
@@ -396,6 +411,41 @@ class MainViewModel(
         }
     }
 
+    fun updateDriver(
+        driverId: Long,
+        fullName: String,
+        documentNumber: String,
+        phone: String,
+        vehiclePlate: String,
+        motoRentalRate: Long?,
+        active: Boolean,
+        username: String? = null,
+        newPassword: String? = null
+    ) {
+        val user = _uiState.value.currentUser ?: return
+        runAction("Información de domiciliario actualizada.") {
+            opsRepo.updateDriver(
+                actor = user,
+                driverId = driverId,
+                fullName = fullName,
+                documentNumber = documentNumber,
+                phone = phone,
+                vehiclePlate = vehiclePlate,
+                motoRentalRate = motoRentalRate,
+                active = active,
+                username = username,
+                newPassword = newPassword
+            )
+        }
+    }
+
+    fun deleteDriver(driverId: Long) {
+        val user = _uiState.value.currentUser ?: return
+        runAction("Domiciliario y su cuenta procesados.") {
+            opsRepo.deleteDriver(user, driverId)
+        }
+    }
+
     fun createDispatch(driverId: Long, bot: Int, hielo: Int, paca: Int, bolsa6l: Int, notes: String) {
         val user = _uiState.value.currentUser ?: return
         val date = _uiState.value.businessDate
@@ -412,6 +462,13 @@ class MainViewModel(
         }
     }
 
+    fun updateDispatch(dispatchId: Long, bot: Int, hielo: Int, paca: Int, bolsa6l: Int, notes: String) {
+        val user = _uiState.value.currentUser ?: return
+        runAction("Salida de productos actualizada.") {
+            opsRepo.updateDispatch(user, dispatchId, bot, hielo, paca, bolsa6l, notes)
+        }
+    }
+
     fun registerReturn(
         dispatchId: Long,
         botFull: Int,
@@ -420,11 +477,51 @@ class MainViewModel(
         hieloRet: Int,
         pacaRet: Int,
         bolsaRet: Int,
-        notes: String
+        notes: String,
+        customerFinalTotalOverride: Long? = null
     ) {
         val user = _uiState.value.currentUser ?: return
         runAction("Retorno registrado correctamente.") {
-            opsRepo.registerReturn(user, dispatchId, botFull, botNewSold, botEmpty, hieloRet, pacaRet, bolsaRet, notes)
+            opsRepo.registerReturn(
+                actor = user,
+                dispatchId = dispatchId,
+                botellonesFullReturned = botFull,
+                botellonesNewSold = botNewSold,
+                botellonesEmptyReturned = botEmpty,
+                hieloReturned = hieloRet,
+                pacasReturned = pacaRet,
+                bolsas6lReturned = bolsaRet,
+                notes = notes,
+                customerFinalTotalOverride = customerFinalTotalOverride
+            )
+        }
+    }
+
+    fun updateReturn(
+        dispatchId: Long,
+        botFull: Int,
+        botNewSold: Int,
+        botEmpty: Int,
+        hieloRet: Int,
+        pacaRet: Int,
+        bolsaRet: Int,
+        notes: String,
+        customerFinalTotalOverride: Long? = null
+    ) {
+        val user = _uiState.value.currentUser ?: return
+        runAction("Retorno actualizado correctamente.") {
+            opsRepo.updateReturn(
+                actor = user,
+                dispatchId = dispatchId,
+                botellonesFullReturned = botFull,
+                botellonesNewSold = botNewSold,
+                botellonesEmptyReturned = botEmpty,
+                hieloReturned = hieloRet,
+                pacasReturned = pacaRet,
+                bolsas6lReturned = bolsaRet,
+                notes = notes,
+                customerFinalTotalOverride = customerFinalTotalOverride
+            )
         }
     }
 
@@ -472,10 +569,10 @@ class MainViewModel(
         }
     }
 
-    fun updateGlobalConfig(motoRate: Long, cashBase: Long) {
+    fun updateGlobalConfig(motoRate: Long, cashBase: Long, deliverySurcharge: Long = 1000L) {
         val user = _uiState.value.currentUser ?: return
         runAction("Configuración global guardada.") {
-            opsRepo.updateAppConfig(user, motoRate, cashBase)
+            opsRepo.updateAppConfig(user, motoRate, cashBase, deliverySurcharge)
         }
     }
 
@@ -523,6 +620,13 @@ class MainViewModel(
         val date = _uiState.value.businessDate
         runAction("Movimiento de caja registrado.") {
             pfRepo.addCashMovement(user, date, type, concept, amount, notes)
+        }
+    }
+
+    fun updateCashMovement(movementId: Long, type: String, concept: String, amount: Long, notes: String) {
+        val user = _uiState.value.currentUser ?: return
+        runAction("Movimiento de caja actualizado.") {
+            pfRepo.updateCashMovement(user, movementId, type, concept, amount, notes)
         }
     }
 
@@ -677,6 +781,41 @@ class MainViewModel(
         }
     }
 
+    fun updateCustomer(
+        customerId: Long,
+        fullName: String,
+        phone: String,
+        address: String,
+        neighborhood: String,
+        notes: String,
+        active: Boolean,
+        username: String? = null,
+        newPassword: String? = null
+    ) {
+        val user = _uiState.value.currentUser ?: return
+        runAction("Datos del cliente actualizados.") {
+            opsRepo.updateCustomer(
+                actor = user,
+                customerId = customerId,
+                fullName = fullName,
+                phone = phone,
+                address = address,
+                neighborhood = neighborhood,
+                notes = notes,
+                active = active,
+                username = username,
+                newPassword = newPassword
+            )
+        }
+    }
+
+    fun deleteCustomer(customerId: Long) {
+        val user = _uiState.value.currentUser ?: return
+        runAction("Cliente y cuenta eliminados.") {
+            opsRepo.deleteCustomer(user, customerId)
+        }
+    }
+
     fun updateOwnCustomerProfile(
         phone: String,
         address: String,
@@ -721,6 +860,9 @@ class MainViewModel(
                 deliveryLatitude = deliveryLatitude,
                 deliveryLongitude = deliveryLongitude
             )
+            if (user.role == UserRole.CLIENTE) {
+                _uiState.update { it.copy(purchaseThankYouVoiceEventId = it.purchaseThankYouVoiceEventId + 1L) }
+            }
         }
     }
 
@@ -731,23 +873,91 @@ class MainViewModel(
         }
     }
 
-    fun updateClientOrderStatus(orderId: Long, nextStatus: String, driverId: Long? = null) {
+    fun updateClientOrderStatus(
+        orderId: Long,
+        nextStatus: String,
+        driverId: Long? = null,
+        paidAmountOverride: Long? = null,
+        paymentNote: String? = null
+    ) {
         val user = _uiState.value.currentUser ?: return
         val msg = when (nextStatus) {
             "en_camino" -> "Pedido despachado (En Camino)."
-            "entregado" -> "Pedido marcado como Entregado."
+            "entregado" -> "Entrega y pago confirmados. Tu ganancia neta ha sido actualizada."
             "cancelado" -> "Pedido cancelado."
             else -> "Pedido actualizado."
         }
         runAction(msg) {
-            opsRepo.updateClientOrderStatus(user, orderId, nextStatus, driverId)
+            opsRepo.updateClientOrderStatus(
+                actor = user,
+                orderId = orderId,
+                nextStatus = nextStatus,
+                driverId = driverId,
+                paidAmountOverride = paidAmountOverride,
+                paymentNote = paymentNote
+            )
         }
     }
 
     fun toggleUserActive(targetId: Long, active: Boolean) {
         val user = _uiState.value.currentUser ?: return
-        runAction("Estado de usuario actualizado.") {
+        runAction(if (active) "Cuenta activada." else "Cuenta desactivada.") {
             authRepo.updateUser(user, targetId, null, null, null, active, null)
+        }
+    }
+
+    fun updateUserAccount(
+        targetId: Long,
+        fullName: String,
+        username: String,
+        role: UserRole,
+        permissions: Set<PermissionKey>,
+        active: Boolean,
+        newPassword: String?,
+        driverDoc: String? = null,
+        driverPhone: String? = null,
+        driverPlate: String? = null,
+        driverMotoRate: Long? = null,
+        updateDriverMotoRate: Boolean = false,
+        clientPhone: String? = null,
+        clientAddress: String? = null,
+        clientNeighborhood: String? = null,
+        clientNotes: String? = null,
+        employeePosition: String? = null,
+        employeePhone: String? = null,
+        employeeSalary: Long? = null
+    ) {
+        val user = _uiState.value.currentUser ?: return
+        runAction("Cuenta actualizada correctamente.") {
+            authRepo.updateUser(
+                actor = user,
+                targetId = targetId,
+                fullName = fullName,
+                role = role,
+                permissions = permissions,
+                active = active,
+                newPassword = newPassword,
+                username = username,
+                driverDoc = driverDoc,
+                driverPhone = driverPhone,
+                driverPlate = driverPlate,
+                driverMotoRate = driverMotoRate,
+                updateDriverMotoRate = updateDriverMotoRate,
+                clientPhone = clientPhone,
+                clientAddress = clientAddress,
+                clientNeighborhood = clientNeighborhood,
+                clientNotes = clientNotes,
+                employeePosition = employeePosition,
+                employeePhone = employeePhone,
+                employeeSalary = employeeSalary
+            )
+        }
+    }
+
+    fun deleteUserAccount(targetId: Long) {
+        val user = _uiState.value.currentUser ?: return
+        runAction("Cuenta eliminada.") {
+            authRepo.deleteUserAccount(user, targetId)
         }
     }
 

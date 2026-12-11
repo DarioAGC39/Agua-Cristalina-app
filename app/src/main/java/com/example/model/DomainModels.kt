@@ -186,6 +186,7 @@ data class DirectSaleDto(
     val bolsa6lQty: Int,
     val bolsa6lUnitPrice: Long,
     val totalAmount: Long,
+    val recordedBy: Long = 0L,
     val recordedByName: String,
     val notes: String,
     val createdAt: String
@@ -222,6 +223,9 @@ data class DeliveryReturnDto(
     val publicTotal: Long,
     val companyTotal: Long,
     val driverMargin: Long,
+    val recordedBy: Long = 0L,
+    val recordedByRole: String = "",
+    val createdByDriver: Boolean = false,
     val recordedByName: String,
     val notes: String
 )
@@ -237,6 +241,9 @@ data class DeliveryDispatchDto(
     val hieloOut: Int,
     val pacasOut: Int,
     val bolsas6lOut: Int,
+    val recordedBy: Long = 0L,
+    val recordedByRole: String = "",
+    val createdByDriver: Boolean = false,
     val recordedByName: String,
     val notes: String,
     val returnRecord: DeliveryReturnDto?
@@ -353,7 +360,11 @@ data class DriverSettlementDto(
     val settled: Boolean,
     val settlementId: Long?,
     val settledByName: String?,
-    val notes: String
+    val notes: String,
+    val paidDeliveriesCount: Int = 0,
+    val paidDeliveriesPublicTotal: Long = 0L,
+    val paidDeliveriesProfit: Long = 0L,
+    val uncoveredDeliveriesProfit: Long = 0L
 )
 
 data class CashMovementDto(
@@ -362,6 +373,7 @@ data class CashMovementDto(
     val movementType: String,
     val concept: String,
     val amount: Long,
+    val recordedBy: Long = 0L,
     val recordedByName: String,
     val notes: String,
     val createdAt: String
@@ -598,7 +610,11 @@ data class DriverPortalSummaryDto(
     val inRoutePacas: Int = 0,
     val inRouteBolsas6l: Int = 0,
     val inRouteCompanyEstimate: Long = 0L,
-    val inRoutePublicEstimate: Long = 0L
+    val inRoutePublicEstimate: Long = 0L,
+    val liveNetProfit: Long = 0L,
+    val paidDeliveriesCount: Int = 0,
+    val paidDeliveriesTotalCollected: Long = 0L,
+    val paidDeliveriesProfit: Long = 0L
 )
 
 data class CustomerDto(
@@ -635,6 +651,9 @@ data class ClientOrderDto(
     val status: String,
     val assignedDriverId: Long?,
     val assignedDriverName: String?,
+    val paymentConfirmed: Boolean = false,
+    val paidAmount: Long? = null,
+    val driverProfit: Long = 0L,
     val notes: String,
     val createdAt: String,
     val updatedAt: String
@@ -673,7 +692,8 @@ data class DashboardDto(
     val operarioSummary: OperarioSummaryDto?,
     val driverPortalSummary: DriverPortalSummaryDto? = null,
     val clientPortalSummary: ClientPortalSummaryDto? = null,
-    val pendingClientOrdersCount: Int = 0
+    val pendingClientOrdersCount: Int = 0,
+    val botellonDeliverySurcharge: Long = 1000L
 )
 
 data class ReportDayBreakdownDto(

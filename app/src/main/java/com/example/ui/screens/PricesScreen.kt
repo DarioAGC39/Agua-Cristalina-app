@@ -50,11 +50,12 @@ fun PricesScreen(
     priceHistory: List<PriceHistoryItemDto>,
     motoRentalRate: Long,
     cashBaseAmount: Long,
+    botellonDeliverySurcharge: Long = 1000L,
     isBusy: Boolean,
     onUpdateProductPrice: (ProductCode, Long?, Long?, Long?, String, String) -> Unit,
-    onUpdateGlobalConfig: (motoRate: Long, cashBase: Long) -> Unit
+    onUpdateGlobalConfig: (motoRate: Long, cashBase: Long, deliverySurcharge: Long) -> Unit
 ) {
-    var selectedCode by remember { mutableStateOf(ProductCode.PACA_24) }
+    var selectedCode by remember { mutableStateOf(ProductCode.BOTELLON_AGUA) }
     val selectedProd = products.firstOrNull { it.code == selectedCode }
 
     var pubStr by remember(selectedCode, selectedProd?.publicPrice) {
@@ -71,6 +72,7 @@ fun PricesScreen(
 
     var motoStr by remember(motoRentalRate) { mutableStateOf(motoRentalRate.toString()) }
     var baseStr by remember(cashBaseAmount) { mutableStateOf(cashBaseAmount.toString()) }
+    var surchargeStr by remember(botellonDeliverySurcharge) { mutableStateOf(botellonDeliverySurcharge.toString()) }
 
     Column(
         modifier = Modifier
@@ -85,10 +87,17 @@ fun PricesScreen(
             products.forEachIndexed { idx, p ->
                 if (idx > 0) HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
                 Text(p.name, style = MaterialTheme.typography.titleSmall, color = IndigoNavy)
-                KeyValueRow("Precio Público", Formatters.formatCOP(p.publicPrice))
-                KeyValueRow("Precio Domiciliario", Formatters.formatCOP(p.preferentialPrice))
                 if (p.code == ProductCode.BOTELLON_AGUA) {
+                    KeyValueRow("Precio Público Planta", Formatters.formatCOP(p.publicPrice))
+                    KeyValueRow(
+                        "Precio Cliente c/Domicilio (+${Formatters.formatCOP(botellonDeliverySurcharge)})",
+                        Formatters.formatCOP((p.publicPrice ?: 5000L) + botellonDeliverySurcharge)
+                    )
+                    KeyValueRow("Precio Empresa a Domiciliario", Formatters.formatCOP(p.preferentialPrice))
                     KeyValueRow("Precio Envase Nuevo", Formatters.formatCOP(p.containerPrice))
+                } else {
+                    KeyValueRow("Precio Público (Cliente)", Formatters.formatCOP(p.publicPrice))
+                    KeyValueRow("Precio Empresa a Domiciliario", Formatters.formatCOP(p.preferentialPrice))
                 }
             }
         }
@@ -156,10 +165,16 @@ fun PricesScreen(
             NumberInputField(motoStr, { motoStr = it }, "Alquiler diario de moto por defecto (COP)")
             Spacer(modifier = Modifier.height(8.dp))
             NumberInputField(baseStr, { baseStr = it }, "Base fija de caja diaria (COP)")
+            Spacer(modifier = Modifier.height(8.dp))
+            NumberInputField(surchargeStr, { surchargeStr = it }, "Valor domicilio por botellón (COP)")
             Spacer(modifier = Modifier.height(10.dp))
             Button(
                 onClick = {
-                    onUpdateGlobalConfig(motoStr.toLongOrNull() ?: 3000L, baseStr.toLongOrNull() ?: 50000L)
+                    onUpdateGlobalConfig(
+                        motoStr.toLongOrNull() ?: 3000L,
+                        baseStr.toLongOrNull() ?: 50000L,
+                        surchargeStr.toLongOrNull() ?: 1000L
+                    )
                 },
                 enabled = !isBusy,
                 colors = ButtonDefaults.buttonColors(containerColor = IndigoNavy),

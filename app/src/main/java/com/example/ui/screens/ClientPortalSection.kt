@@ -63,7 +63,6 @@ import com.example.ui.components.InfoBanner
 import com.example.ui.components.KeyValueRow
 import com.example.ui.components.LocationPickerMapDialog
 import com.example.ui.components.MonoMoneyText
-import com.example.ui.components.ReminderPreferencesCard
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusBadge
 import com.example.ui.theme.AmberBg
@@ -110,16 +109,17 @@ internal fun ClientePortalDashboard(
     var gpsBannerMsg by remember { mutableStateOf<String?>(null) }
 
     val productsMap = remember(dashboard.products) { dashboard.products.associateBy { it.code } }
-    val botPub = productsMap[ProductCode.BOTELLON_AGUA]?.publicPrice ?: 5000L
+    val deliverySurcharge = dashboard.botellonDeliverySurcharge
+    val botPub = (productsMap[ProductCode.BOTELLON_AGUA]?.publicPrice ?: 5000L) + deliverySurcharge
     val botCont = productsMap[ProductCode.BOTELLON_AGUA]?.containerPrice ?: 18000L
     val hieloPub = productsMap[ProductCode.HIELO_3KG]?.publicPrice ?: 5000L
-    val pacaPub = productsMap[ProductCode.PACA_24]?.publicPrice
+    val pacaPub = productsMap[ProductCode.PACA_24]?.publicPrice ?: 6000L
     val bolsaPub = productsMap[ProductCode.BOLSA_6L]?.publicPrice ?: 2000L
 
     val totalAmount = botEx * botPub +
         botNew * (botPub + botCont) +
         hielo * hieloPub +
-        paca * (pacaPub ?: 0L) +
+        paca * pacaPub +
         bolsa6l * bolsaPub
 
     fun captureCurrentGpsForOrder() {
@@ -294,7 +294,7 @@ internal fun ClientePortalDashboard(
             Spacer(modifier = Modifier.height(10.dp))
             ClientQuantityStepper(
                 label = "Botellón con Agua (Intercambio)",
-                priceLabel = "${Formatters.formatCOP(botPub)} c/u",
+                priceLabel = "${Formatters.formatCOP(botPub)} c/u (incl. ${Formatters.formatCOP(deliverySurcharge)} domic.)",
                 qty = botEx,
                 onChange = { botEx = it },
                 tagPrefix = "qty_bot_ex"
@@ -302,7 +302,7 @@ internal fun ClientePortalDashboard(
             HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
             ClientQuantityStepper(
                 label = "Botellón Nuevo con Agua (Envase)",
-                priceLabel = "${Formatters.formatCOP(botPub + botCont)} c/u",
+                priceLabel = "${Formatters.formatCOP(botPub + botCont)} c/u (incl. ${Formatters.formatCOP(deliverySurcharge)} domic.)",
                 qty = botNew,
                 onChange = { botNew = it },
                 tagPrefix = "qty_bot_new"
@@ -318,10 +318,10 @@ internal fun ClientePortalDashboard(
             HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
             ClientQuantityStepper(
                 label = "Paca de Agua (24 uds)",
-                priceLabel = if (pacaPub != null) "${Formatters.formatCOP(pacaPub)} c/u" else "Tarifa por definir",
+                priceLabel = "${Formatters.formatCOP(pacaPub)} c/u",
                 qty = paca,
-                onChange = { if (pacaPub != null) paca = it },
-                enabled = pacaPub != null,
+                onChange = { paca = it },
+                enabled = true,
                 tagPrefix = "qty_paca"
             )
             HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
@@ -490,8 +490,6 @@ internal fun ClientePortalDashboard(
                 }
             }
         }
-
-        ReminderPreferencesCard()
 
         AguaCard {
             SectionHeader(title = "Contacto Agua Cristalina", icon = Icons.Default.Info)

@@ -79,10 +79,12 @@ fun DashboardScreen(
     ) -> Unit = { _, _, _, _, _, _, _, _, _, _ -> },
     onCancelClientOrder: (orderId: Long) -> Unit = {},
     onAcceptClientOrder: (orderId: Long) -> Unit = {},
-    onMarkClientOrderDelivered: (orderId: Long) -> Unit = {},
+    onMarkClientOrderDelivered: (orderId: Long, paidAmount: Long, paymentNote: String) -> Unit = { _, _, _ -> },
     onUpdateOwnClientProfile: (phone: String, address: String, neighborhood: String, lat: Double?, lng: Double?) -> Unit = { _, _, _, _, _ -> },
     onCreateDriverSelfDispatch: (bot: Int, hielo: Int, paca: Int, bolsa6l: Int, notes: String) -> Unit = { _, _, _, _, _ -> },
-    onRegisterDriverOwnReturn: (dispatchId: Long, botFull: Int, botNewSold: Int, botEmpty: Int, hieloRet: Int, pacaRet: Int, bolsaRet: Int, notes: String) -> Unit = { _, _, _, _, _, _, _, _ -> }
+    onUpdateDriverOwnDispatch: (dispatchId: Long, bot: Int, hielo: Int, paca: Int, bolsa6l: Int, notes: String) -> Unit = { _, _, _, _, _, _ -> },
+    onRegisterDriverOwnReturn: (dispatchId: Long, botFull: Int, botNewSold: Int, botEmpty: Int, hieloRet: Int, pacaRet: Int, bolsaRet: Int, notes: String, customerFinalTotalOverride: Long?) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
+    onUpdateDriverOwnReturn: (dispatchId: Long, botFull: Int, botNewSold: Int, botEmpty: Int, hieloRet: Int, pacaRet: Int, bolsaRet: Int, notes: String, customerFinalTotalOverride: Long?) -> Unit = { _, _, _, _, _, _, _, _, _ -> }
 ) {
     if (dashboard == null) {
         Column(
@@ -110,7 +112,9 @@ fun DashboardScreen(
             onAcceptClientOrder = onAcceptClientOrder,
             onMarkClientOrderDelivered = onMarkClientOrderDelivered,
             onCreateSelfDispatch = onCreateDriverSelfDispatch,
-            onRegisterOwnReturn = onRegisterDriverOwnReturn
+            onUpdateOwnDispatch = onUpdateDriverOwnDispatch,
+            onRegisterOwnReturn = onRegisterDriverOwnReturn,
+            onUpdateOwnReturn = onUpdateDriverOwnReturn
         )
         return
     }

@@ -13,15 +13,20 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.AddCard
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.LockClock
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -33,6 +38,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.model.AuthUser
+import com.example.model.CashMovementDto
 import com.example.model.CashSummaryDto
 import com.example.model.UserRole
 import com.example.ui.components.AguaCard
@@ -58,11 +64,13 @@ fun CashRegisterScreen(
     cashSummary: CashSummaryDto?,
     isBusy: Boolean,
     onAddMovement: (type: String, concept: String, amount: Long, notes: String) -> Unit,
+    onUpdateMovement: (movementId: Long, type: String, concept: String, amount: Long, notes: String) -> Unit = { _, _, _, _, _ -> },
     onCloseCash: (countedCash: Long, notes: String) -> Unit
 ) {
     if (cashSummary == null) return
     val isJefe = user.role == UserRole.JEFE
     val locked = cashSummary.dayClosed
+    var editTargetMovement by remember { mutableStateOf<CashMovementDto?>(null) }
 
     var movType by remember { mutableStateOf("gasto") }
     var concept by remember { mutableStateOf("") }
@@ -81,6 +89,17 @@ fun CashRegisterScreen(
     val countedPreview = countedStr.toLongOrNull() ?: 0L
     val diffPreview = countedPreview - cashSummary.expectedCash
     val surplusPreview = countedPreview - cashSummary.nextDayBase
+
+    editTargetMovement?.let { mov ->
+        EditCashMovementDialog(
+            movement = mov,
+            onDismiss = { editTargetMovement = null },
+            onConfirm = { type, conceptVal, amt, notesVal ->
+                onUpdateMovement(mov.id, type, conceptVal, amt, notesVal)
+                editTargetMovement = null
+            }
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -204,13 +223,70 @@ fun CashRegisterScreen(
                             }
                             Text("${m.recordedByName} · ${Formatters.shortTime(m.createdAt)}", style = MaterialTheme.typography.bodySmall, color = Slate600)
                         }
-                        MonoMoneyText(
-                            text = if (m.movementType == "ingreso") "+${Formatters.formatCOP(m.amount)}" else "-${Formatters.formatCOP(m.amount)}",
-                            color = if (m.movementType == "ingreso") EmeraldOk else RoseError
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            MonoMoneyText(
+                                text = if (m.movementType == "ingreso") "+${Formatters.formatCOP(m.amount)}" else "-${Formatters.formatCOP(m.amount)}",
+                                color = if (m.movementType == "ingreso") EmeraldOk else RoseError
+                            )
+                            if (!isJefe && !locked && m.recordedBy == user.id) {
+                                IconButton(
+                                    onClick = { editTargetMovement = m },
+                                    modifier = Modifier.testTag("edit_cash_movement_btn_${m.id}")
+                                ) {
+                                    Icon(Icons.Default.Edit, contentDescription = "Editar movimiento #${m.id}", tint = CyanPrimary)
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun EditCashMovementDialog(
+    movement: CashMovementDto,
+    onDismiss: () -> Unit,
+    onConfirm: (type: String, concept: String, amount: Long, notes: String) -> Unit
+) {
+    var movType by remember(movement.id) { mutableStateOf(movement.movementType) }
+    var concept by remember(movement.id) { mutableStateOf(movement.concept) }
+    var amountStr by remember(movement.id) { mutableStateOf(movement.amount.toString()) }
+    var notes by remember(movement.id) { mutableStateOf(movement.notes) }
+
+    val amount = amountStr.toLongOrNull() ?: 0L
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Editar Movimiento #${movement.id}", color = IndigoNavy, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("ingreso" to "Ingreso", "gasto" to "Gasto", "retiro" to "Retiro", "anticipo" to "Anticipo").forEach { (t, lbl) ->
+                        FilterChip(selected = movType == t, onClick = { movType = t }, label = { Text(lbl) })
+                    }
+                }
+                OutlinedTextField(concept, { concept = it }, label = { Text("Concepto") }, modifier = Modifier.fillMaxWidth())
+                NumberInputField(amountStr, { amountStr = it }, "Valor (COP)")
+                OutlinedTextField(notes, { notes = it }, label = { Text("Notas") }, modifier = Modifier.fillMaxWidth())
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(movType, concept, amount, notes) },
+                enabled = concept.trim().length >= 3 && amount > 0L,
+                colors = ButtonDefaults.buttonColors(containerColor = CyanPrimary),
+                modifier = Modifier.testTag("confirm_edit_cash_movement_btn")
+            ) {
+                Text("Guardar Cambios")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancelar") }
+        }
+    )
 }

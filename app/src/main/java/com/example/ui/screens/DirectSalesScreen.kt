@@ -11,15 +11,20 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PointOfSale
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -61,9 +66,11 @@ fun DirectSalesScreen(
     products: List<ProductDto>,
     sales: List<DirectSaleDto>,
     isBusy: Boolean,
-    onRegisterSale: (botEx: Int, botNew: Int, hielo: Int, paca: Int, bolsa6l: Int, notes: String) -> Unit
+    onRegisterSale: (botEx: Int, botNew: Int, hielo: Int, paca: Int, bolsa6l: Int, notes: String) -> Unit,
+    onUpdateSale: (saleId: Long, botEx: Int, botNew: Int, hielo: Int, paca: Int, bolsa6l: Int, notes: String) -> Unit = { _, _, _, _, _, _, _ -> }
 ) {
     val isJefe = user.role == UserRole.JEFE
+    var editTargetSale by remember { mutableStateOf<DirectSaleDto?>(null) }
     val prodMap = products.associateBy { it.code }
     val botProd = prodMap[ProductCode.BOTELLON_AGUA]
     val hieloProd = prodMap[ProductCode.HIELO_3KG]
@@ -94,6 +101,22 @@ fun DirectSalesScreen(
         hielo * hieloPrice +
         paca * (pacaPrice ?: 0L) +
         bolsa * bolsaPrice
+
+    editTargetSale?.let { s ->
+        EditDirectSaleDialog(
+            sale = s,
+            botPrice = botPrice,
+            containerPrice = containerPrice,
+            hieloPrice = hieloPrice,
+            pacaPrice = pacaPrice,
+            bolsaPrice = bolsaPrice,
+            onDismiss = { editTargetSale = null },
+            onConfirm = { ex, nw, hi, pa, b6, nt ->
+                onUpdateSale(s.id, ex, nw, hi, pa, b6, nt)
+                editTargetSale = null
+            }
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -223,10 +246,79 @@ fun DirectSalesScreen(
                                 color = Slate600
                             )
                         }
-                        MonoMoneyText(Formatters.formatCOP(s.totalAmount), color = EmeraldOk)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            MonoMoneyText(Formatters.formatCOP(s.totalAmount), color = EmeraldOk)
+                            if (!isJefe && !dayClosed && s.recordedBy == user.id) {
+                                IconButton(
+                                    onClick = { editTargetSale = s },
+                                    modifier = Modifier.testTag("edit_direct_sale_btn_${s.id}")
+                                ) {
+                                    Icon(Icons.Default.Edit, contentDescription = "Editar venta #${s.id}", tint = CyanPrimary)
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun EditDirectSaleDialog(
+    sale: DirectSaleDto,
+    botPrice: Long,
+    containerPrice: Long,
+    hieloPrice: Long,
+    pacaPrice: Long?,
+    bolsaPrice: Long,
+    onDismiss: () -> Unit,
+    onConfirm: (botEx: Int, botNew: Int, hielo: Int, paca: Int, bolsa6l: Int, notes: String) -> Unit
+) {
+    var botExStr by remember(sale.id) { mutableStateOf(sale.botellonExchangeQty.toString()) }
+    var botNewStr by remember(sale.id) { mutableStateOf(sale.botellonNewQty.toString()) }
+    var hieloStr by remember(sale.id) { mutableStateOf(sale.hieloQty.toString()) }
+    var pacaStr by remember(sale.id) { mutableStateOf(sale.pacaQty.toString()) }
+    var bolsaStr by remember(sale.id) { mutableStateOf(sale.bolsa6lQty.toString()) }
+    var notes by remember(sale.id) { mutableStateOf(sale.notes) }
+
+    val ex = maxOf(0, botExStr.toIntOrNull() ?: 0)
+    val nw = maxOf(0, botNewStr.toIntOrNull() ?: 0)
+    val hi = maxOf(0, hieloStr.toIntOrNull() ?: 0)
+    val pa = maxOf(0, pacaStr.toIntOrNull() ?: 0)
+    val b6 = maxOf(0, bolsaStr.toIntOrNull() ?: 0)
+
+    val newTotal = ex * botPrice + nw * (botPrice + containerPrice) + hi * hieloPrice + pa * (pacaPrice ?: 0L) + b6 * bolsaPrice
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Editar Venta Directa #${sale.id}", color = IndigoNavy, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                NumberInputField(botExStr, { botExStr = it }, "Botellón Intercambio")
+                NumberInputField(botNewStr, { botNewStr = it }, "Botellón Nuevo")
+                NumberInputField(hieloStr, { hieloStr = it }, "Bolsa de Hielo 3 kg")
+                NumberInputField(pacaStr, { pacaStr = it }, "Paca 24 uds", enabled = pacaPrice != null || sale.pacaQty > 0)
+                NumberInputField(bolsaStr, { bolsaStr = it }, "Bolsa 6 Litros")
+                OutlinedTextField(notes, { notes = it }, label = { Text("Observaciones / Cliente") }, modifier = Modifier.fillMaxWidth())
+                KeyValueRow("Nuevo Total", Formatters.formatCOP(newTotal), IndigoNavy, bold = true)
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(ex, nw, hi, pa, b6, notes) },
+                enabled = (ex + nw + hi + pa + b6) > 0,
+                colors = ButtonDefaults.buttonColors(containerColor = CyanPrimary),
+                modifier = Modifier.testTag("confirm_edit_direct_sale_btn")
+            ) {
+                Text("Guardar Cambios")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancelar") }
+        }
+    )
 }

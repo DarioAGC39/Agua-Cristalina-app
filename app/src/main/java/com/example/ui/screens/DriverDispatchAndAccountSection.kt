@@ -32,6 +32,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,6 +46,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.model.DeliveryDispatchDto
+import com.example.model.DeliveryReturnDto
 import com.example.model.DriverPortalSummaryDto
 import com.example.model.ProductCode
 import com.example.model.ProductDto
@@ -69,6 +71,7 @@ import com.example.util.Formatters
 @Composable
 internal fun DriverSelfDispatchCard(
     products: List<ProductDto>,
+    deliverySurcharge: Long = 1000L,
     isBusy: Boolean,
     onCreateSelfDispatch: (bot: Int, hielo: Int, paca: Int, bolsa6l: Int, notes: String) -> Unit
 ) {
@@ -89,12 +92,12 @@ internal fun DriverSelfDispatchCard(
     val pacaQty = maxOf(0, pacaStr.toIntOrNull() ?: 0)
     val bolsaQty = maxOf(0, bolsaStr.toIntOrNull() ?: 0)
 
-    val botPref = botProd?.preferentialPrice ?: 5000L
-    val botPub = botProd?.publicPrice ?: 5000L
+    val botPref = botProd?.preferentialPrice ?: 4000L
+    val botPub = (botProd?.publicPrice ?: 5000L) + deliverySurcharge
     val hieloPref = hieloProd?.preferentialPrice ?: 4500L
     val hieloPub = hieloProd?.publicPrice ?: 5000L
     val pacaPref = pacaProd?.preferentialPrice ?: 5000L
-    val pacaPub = pacaProd?.publicPrice ?: pacaPref
+    val pacaPub = pacaProd?.publicPrice ?: 6000L
     val b6lPref = bolsaProd?.preferentialPrice ?: 1700L
     val b6lPub = bolsaProd?.publicPrice ?: 2000L
 
@@ -113,7 +116,7 @@ internal fun DriverSelfDispatchCard(
 
         DriverProductStepperRow(
             name = botProd?.name ?: "Botellón con Agua",
-            subtitle = "Máx. 5 por viaje · Domic: ${Formatters.formatCOP(botPref)} · Púb: ${Formatters.formatCOP(botPub)}",
+            subtitle = "Máx. 5 · Emp: ${Formatters.formatCOP(botPref)} · Cliente (+domic.): ${Formatters.formatCOP(botPub)}",
             valueStr = botStr,
             maxLimit = 5,
             testTagPrefix = "self_dispatch_botellon",
@@ -123,7 +126,7 @@ internal fun DriverSelfDispatchCard(
 
         DriverProductStepperRow(
             name = hieloProd?.name ?: "Bolsa de Hielo 3 kg",
-            subtitle = "Stock planta: ${hieloProd?.currentStock ?: 0} · Domic: ${Formatters.formatCOP(hieloPref)} · Púb: ${Formatters.formatCOP(hieloPub)}",
+            subtitle = "Stock: ${hieloProd?.currentStock ?: 0} · Emp: ${Formatters.formatCOP(hieloPref)} · Cliente: ${Formatters.formatCOP(hieloPub)}",
             valueStr = hieloStr,
             maxLimit = null,
             testTagPrefix = "self_dispatch_hielo",
@@ -133,7 +136,7 @@ internal fun DriverSelfDispatchCard(
 
         DriverProductStepperRow(
             name = pacaProd?.name ?: "Paca de Agua (24 uds)",
-            subtitle = "Stock planta: ${pacaProd?.currentStock ?: 0} · Domic: ${Formatters.formatCOP(pacaPref)} · Púb: ${Formatters.formatCOP(pacaPub)}",
+            subtitle = "Stock: ${pacaProd?.currentStock ?: 0} · Emp: ${Formatters.formatCOP(pacaPref)} · Cliente: ${Formatters.formatCOP(pacaPub)}",
             valueStr = pacaStr,
             maxLimit = null,
             testTagPrefix = "self_dispatch_paca",
@@ -143,7 +146,7 @@ internal fun DriverSelfDispatchCard(
 
         DriverProductStepperRow(
             name = bolsaProd?.name ?: "Bolsa de Agua 6 Litros",
-            subtitle = "Stock planta: ${bolsaProd?.currentStock ?: 0} · Domic: ${Formatters.formatCOP(b6lPref)} · Púb: ${Formatters.formatCOP(b6lPub)}",
+            subtitle = "Stock: ${bolsaProd?.currentStock ?: 0} · Emp: ${Formatters.formatCOP(b6lPref)} · Cliente: ${Formatters.formatCOP(b6lPub)}",
             valueStr = bolsaStr,
             maxLimit = null,
             testTagPrefix = "self_dispatch_bolsa6l",
@@ -171,10 +174,10 @@ internal fun DriverSelfDispatchCard(
             ) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     KeyValueRow("Unidades en esta salida", "$totalUnits uds", IndigoNavy, bold = true)
-                    KeyValueRow("Valor a tu cuenta (empresa)", Formatters.formatCOP(estimatedCompany), IndigoNavy, bold = true)
-                    KeyValueRow("Valor estimado al público", Formatters.formatCOP(estimatedPublic), CyanDark)
+                    KeyValueRow("Empresa a entregar (Admin)", Formatters.formatCOP(estimatedCompany), IndigoNavy, bold = true)
+                    KeyValueRow("Cobro est. al cliente (c/domic.)", Formatters.formatCOP(estimatedPublic), CyanDark)
                     if (estimatedMargin > 0L) {
-                        KeyValueRow("Ganancia estimada", Formatters.formatCOP(estimatedMargin), EmeraldOk, bold = true)
+                        KeyValueRow("Tu ganancia estimada", Formatters.formatCOP(estimatedMargin), EmeraldOk, bold = true)
                     }
                 }
             }
@@ -422,8 +425,95 @@ private fun ProductCountSummaryRow(
 }
 
 @Composable
+internal fun EditDispatchDialog(
+    dispatch: DeliveryDispatchDto,
+    onDismiss: () -> Unit,
+    onConfirm: (bot: Int, hielo: Int, paca: Int, bolsa6l: Int, notes: String) -> Unit
+) {
+    var botStr by remember(dispatch.id) { mutableStateOf(dispatch.botellonesOut.toString()) }
+    var hieloStr by remember(dispatch.id) { mutableStateOf(dispatch.hieloOut.toString()) }
+    var pacaStr by remember(dispatch.id) { mutableStateOf(dispatch.pacasOut.toString()) }
+    var bolsaStr by remember(dispatch.id) { mutableStateOf(dispatch.bolsas6lOut.toString()) }
+    var notes by remember(dispatch.id) { mutableStateOf(dispatch.notes) }
+
+    val bot = (botStr.toIntOrNull() ?: 0).coerceIn(0, 5)
+    val hielo = maxOf(0, hieloStr.toIntOrNull() ?: 0)
+    val paca = maxOf(0, pacaStr.toIntOrNull() ?: 0)
+    val bolsa = maxOf(0, bolsaStr.toIntOrNull() ?: 0)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Editar Salida Viaje #${dispatch.tripNumber} · ${dispatch.driverName}", color = IndigoNavy, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    "Solo puedes editar salidas registradas desde tu propia cuenta mientras el viaje esté en ruta.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Slate600
+                )
+                NumberInputField(
+                    value = botStr,
+                    onValueChange = { raw ->
+                        val n = raw.toIntOrNull() ?: 0
+                        botStr = if (n > 5) "5" else raw
+                    },
+                    label = "Botellones con Agua (máx 5)",
+                    modifier = Modifier.testTag("edit_dispatch_botellones_input")
+                )
+                NumberInputField(
+                    value = hieloStr,
+                    onValueChange = { hieloStr = it },
+                    label = "Bolsa de Hielo 3 kg",
+                    modifier = Modifier.testTag("edit_dispatch_hielo_input")
+                )
+                NumberInputField(
+                    value = pacaStr,
+                    onValueChange = { pacaStr = it },
+                    label = "Paca 24 uds",
+                    modifier = Modifier.testTag("edit_dispatch_paca_input")
+                )
+                NumberInputField(
+                    value = bolsaStr,
+                    onValueChange = { bolsaStr = it },
+                    label = "Bolsa 6 Litros",
+                    modifier = Modifier.testTag("edit_dispatch_bolsa6l_input")
+                )
+                OutlinedTextField(
+                    value = notes,
+                    onValueChange = { notes = it },
+                    label = { Text("Ruta / Observaciones") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(bot, hielo, paca, bolsa, notes) },
+                enabled = (bot + hielo + paca + bolsa) > 0,
+                colors = ButtonDefaults.buttonColors(containerColor = CyanPrimary),
+                modifier = Modifier.testTag("confirm_edit_dispatch_btn")
+            ) {
+                Text("Guardar Cambios")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancelar")
+            }
+        }
+    )
+}
+
+@Composable
 internal fun DriverReturnTripDialog(
     dispatch: DeliveryDispatchDto,
+    products: List<ProductDto> = emptyList(),
+    deliverySurcharge: Long = 1000L,
+    existingReturn: DeliveryReturnDto? = null,
+    titleText: String = if (existingReturn != null) "Editar Retorno Viaje #${dispatch.tripNumber}" else "Retorno Viaje #${dispatch.tripNumber}",
     onDismiss: () -> Unit,
     onConfirm: (
         botFull: Int,
@@ -432,27 +522,88 @@ internal fun DriverReturnTripDialog(
         hieloRet: Int,
         pacaRet: Int,
         bolsaRet: Int,
-        notes: String
+        notes: String,
+        customerFinalTotalOverride: Long?
     ) -> Unit
 ) {
-    var botFull by remember(dispatch.id) { mutableStateOf("0") }
-    var botNew by remember(dispatch.id) { mutableStateOf("0") }
-    var botEmpty by remember(dispatch.id) { mutableStateOf(dispatch.botellonesOut.toString()) }
-    var hieloRet by remember(dispatch.id) { mutableStateOf("0") }
-    var pacaRet by remember(dispatch.id) { mutableStateOf("0") }
-    var bolsaRet by remember(dispatch.id) { mutableStateOf("0") }
-    var retNotes by remember(dispatch.id) { mutableStateOf("") }
+    var botFull by remember(dispatch.id, existingReturn?.id) {
+        mutableStateOf((existingReturn?.botellonesFullReturned ?: 0).toString())
+    }
+    var botNew by remember(dispatch.id, existingReturn?.id) {
+        mutableStateOf((existingReturn?.botellonesNewSold ?: 0).toString())
+    }
+    var botEmpty by remember(dispatch.id, existingReturn?.id) {
+        mutableStateOf((existingReturn?.botellonesEmptyReturned ?: dispatch.botellonesOut).toString())
+    }
+    var hieloRet by remember(dispatch.id, existingReturn?.id) {
+        mutableStateOf((existingReturn?.hieloReturned ?: 0).toString())
+    }
+    var pacaRet by remember(dispatch.id, existingReturn?.id) {
+        mutableStateOf((existingReturn?.pacasReturned ?: 0).toString())
+    }
+    var bolsaRet by remember(dispatch.id, existingReturn?.id) {
+        mutableStateOf((existingReturn?.bolsas6lReturned ?: 0).toString())
+    }
+    var retNotes by remember(dispatch.id, existingReturn?.id) {
+        mutableStateOf(existingReturn?.notes ?: "")
+    }
+
+    val prodMap = remember(products) { products.associateBy { it.code } }
+    val botPref = prodMap[ProductCode.BOTELLON_AGUA]?.preferentialPrice ?: 4000L
+    val botDeliveryPub = (prodMap[ProductCode.BOTELLON_AGUA]?.publicPrice ?: 5000L) + deliverySurcharge
+    val botCont = prodMap[ProductCode.BOTELLON_AGUA]?.containerPrice ?: 18000L
+    val hieloPref = prodMap[ProductCode.HIELO_3KG]?.preferentialPrice ?: 4500L
+    val hieloPub = prodMap[ProductCode.HIELO_3KG]?.publicPrice ?: 5000L
+    val pacaPref = prodMap[ProductCode.PACA_24]?.preferentialPrice ?: 5000L
+    val pacaPub = prodMap[ProductCode.PACA_24]?.publicPrice ?: 6000L
+    val b6lPref = prodMap[ProductCode.BOLSA_6L]?.preferentialPrice ?: 1700L
+    val b6lPub = prodMap[ProductCode.BOLSA_6L]?.publicPrice ?: 2000L
+
+    val botFullQty = maxOf(0, botFull.toIntOrNull() ?: 0)
+    val botNewQty = maxOf(0, botNew.toIntOrNull() ?: 0)
+    val botExSold = maxOf(0, dispatch.botellonesOut - botFullQty - botNewQty)
+    val hieloSold = maxOf(0, dispatch.hieloOut - maxOf(0, hieloRet.toIntOrNull() ?: 0))
+    val pacaSold = maxOf(0, dispatch.pacasOut - maxOf(0, pacaRet.toIntOrNull() ?: 0))
+    val bolsaSold = maxOf(0, dispatch.bolsas6lOut - maxOf(0, bolsaRet.toIntOrNull() ?: 0))
+
+    val suggestedCustomerTotal = botExSold * botDeliveryPub +
+        botNewQty * (botDeliveryPub + botCont) +
+        hieloSold * hieloPub +
+        pacaSold * pacaPub +
+        bolsaSold * b6lPub
+
+    val companyTotal = botExSold * botPref +
+        botNewQty * (botPref + botCont) +
+        hieloSold * hieloPref +
+        pacaSold * pacaPref +
+        bolsaSold * b6lPref
+
+    var customTotalEdited by remember(dispatch.id, existingReturn?.id) {
+        mutableStateOf(existingReturn != null)
+    }
+    var customerTotalStr by remember(dispatch.id, existingReturn?.id) {
+        mutableStateOf((existingReturn?.publicTotal ?: suggestedCustomerTotal).toString())
+    }
+
+    LaunchedEffect(suggestedCustomerTotal, customTotalEdited) {
+        if (!customTotalEdited) {
+            customerTotalStr = suggestedCustomerTotal.toString()
+        }
+    }
+
+    val enteredCustomerTotal = customerTotalStr.toLongOrNull() ?: suggestedCustomerTotal
+    val estimatedDriverMargin = enteredCustomerTotal - companyTotal
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Retorno Viaje #${dispatch.tripNumber}", color = IndigoNavy, fontWeight = FontWeight.Bold) },
+        title = { Text(titleText, color = IndigoNavy, fontWeight = FontWeight.Bold) },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    "Sacaste: Bot=${dispatch.botellonesOut}, Hielo=${dispatch.hieloOut}, Pacas=${dispatch.pacasOut}, 6L=${dispatch.bolsas6lOut}",
+                    "Salida: Bot=${dispatch.botellonesOut}, Hielo=${dispatch.hieloOut}, Pacas=${dispatch.pacasOut}, 6L=${dispatch.bolsas6lOut}",
                     style = MaterialTheme.typography.bodySmall,
                     color = Slate600
                 )
@@ -470,6 +621,54 @@ internal fun DriverReturnTripDialog(
                 if (dispatch.bolsas6lOut > 0) {
                     NumberInputField(bolsaRet, { bolsaRet = it }, "Bolsas 6L devueltas (no vendidas)")
                 }
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                NumberInputField(
+                    value = customerTotalStr,
+                    onValueChange = {
+                        customTotalEdited = true
+                        customerTotalStr = it
+                    },
+                    label = "Valor final cobrado al cliente (COP)",
+                    modifier = Modifier.testTag("driver_return_final_total_input")
+                )
+                if (customTotalEdited && customerTotalStr.toLongOrNull() != suggestedCustomerTotal) {
+                    TextButton(
+                        onClick = {
+                            customTotalEdited = false
+                            customerTotalStr = suggestedCustomerTotal.toString()
+                        }
+                    ) {
+                        Text("Usar total sugerido (${Formatters.formatCOP(suggestedCustomerTotal)})")
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = BgSkySoft,
+                    border = BorderStroke(1.dp, BorderSky),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Vendidos: Bot=$botExSold (Nvo=$botNewQty), Hielo=$hieloSold, Pacas=$pacaSold, 6L=$bolsaSold",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Slate600
+                        )
+                        KeyValueRow("Empresa a pagar (Admin)", Formatters.formatCOP(companyTotal), IndigoNavy, bold = true)
+                        KeyValueRow("Valor final al cliente", Formatters.formatCOP(enteredCustomerTotal), CyanDark)
+                        KeyValueRow(
+                            "Ganancia domiciliario",
+                            Formatters.formatCOP(estimatedDriverMargin),
+                            if (estimatedDriverMargin >= 0L) EmeraldOk else com.example.ui.theme.RoseError,
+                            bold = true
+                        )
+                    }
+                }
+
                 OutlinedTextField(
                     value = retNotes,
                     onValueChange = { retNotes = it },
@@ -488,7 +687,8 @@ internal fun DriverReturnTripDialog(
                         hieloRet.toIntOrNull() ?: 0,
                         pacaRet.toIntOrNull() ?: 0,
                         bolsaRet.toIntOrNull() ?: 0,
-                        retNotes
+                        retNotes,
+                        customerTotalStr.toLongOrNull()
                     )
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = CyanPrimary),

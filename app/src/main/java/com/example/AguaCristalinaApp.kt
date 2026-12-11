@@ -16,8 +16,6 @@ class AguaCristalinaApp : Application() {
     override fun onCreate() {
         super.onCreate()
         HydrationNotificationHelper.ensureChannel(this)
-        if (HydrationNotificationHelper.isEnabled(this)) {
-            HydrationNotificationHelper.scheduleReminders(this, forceUpdate = false)
-        }
+        HydrationNotificationHelper.scheduleNextRandomReminder(this, forceReschedule = false)
     }
 }

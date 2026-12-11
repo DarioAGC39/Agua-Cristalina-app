@@ -43,7 +43,7 @@ import com.example.util.ColombiaTime
         CustomerEntity::class,
         ClientOrderEntity::class
     ],
-    version = 3,
+    version = 5,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -108,6 +108,38 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                val now = ColombiaTime.nowTimestamp()
+                db.execSQL(
+                    "INSERT OR IGNORE INTO app_config (key, value, updated_at) VALUES ('botellon_delivery_surcharge', '1000', ?)",
+                    arrayOf(now)
+                )
+                db.execSQL(
+                    "UPDATE products SET preferential_price = 4000, updated_at = ? WHERE code = 'botellon_agua' AND preferential_price = 5000",
+                    arrayOf(now)
+                )
+                db.execSQL(
+                    "UPDATE price_history SET preferential_price = 4000 WHERE product_code = 'botellon_agua' AND preferential_price = 5000 AND created_by_name = 'Sistema Inicial'"
+                )
+                db.execSQL(
+                    "UPDATE products SET public_price = 6000, updated_at = ? WHERE code = 'paca_24' AND public_price IS NULL",
+                    arrayOf(now)
+                )
+                db.execSQL(
+                    "UPDATE price_history SET public_price = 6000, notes = 'Tarifa base inicial' WHERE product_code = 'paca_24' AND public_price IS NULL AND created_by_name = 'Sistema Inicial'"
+                )
+            }
+        }
+
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `client_orders` ADD COLUMN `payment_confirmed` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `client_orders` ADD COLUMN `paid_amount` INTEGER")
+                db.execSQL("ALTER TABLE `client_orders` ADD COLUMN `driver_profit` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -115,7 +147,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "agua_cristalina.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .addCallback(object : Callback() {
                         override fun onCreate(db: SupportSQLiteDatabase) {
                             super.onCreate(db)
@@ -138,10 +170,14 @@ abstract class AppDatabase : RoomDatabase() {
                 "INSERT OR IGNORE INTO app_config (key, value, updated_at) VALUES ('cash_base_amount', '50000', ?)",
                 arrayOf(now)
             )
-
-            // Seed 4 core products matching server/db.ts
             db.execSQL(
-                "INSERT OR IGNORE INTO products (code, name, unit_label, has_commercial_inventory, current_stock, public_price, preferential_price, container_price, updated_at) VALUES ('botellon_agua', 'Botellón de Agua Potable', 'unidad', 0, 0, 5000, 5000, 18000, ?)",
+                "INSERT OR IGNORE INTO app_config (key, value, updated_at) VALUES ('botellon_delivery_surcharge', '1000', ?)",
+                arrayOf(now)
+            )
+
+            // Seed 4 core products
+            db.execSQL(
+                "INSERT OR IGNORE INTO products (code, name, unit_label, has_commercial_inventory, current_stock, public_price, preferential_price, container_price, updated_at) VALUES ('botellon_agua', 'Botellón de Agua Potable', 'unidad', 0, 0, 5000, 4000, 18000, ?)",
                 arrayOf(now)
             )
             db.execSQL(
@@ -149,7 +185,7 @@ abstract class AppDatabase : RoomDatabase() {
                 arrayOf(now)
             )
             db.execSQL(
-                "INSERT OR IGNORE INTO products (code, name, unit_label, has_commercial_inventory, current_stock, public_price, preferential_price, container_price, updated_at) VALUES ('paca_24', 'Paca de Agua (24 bolsitas)', 'paca', 1, 0, NULL, 5000, NULL, ?)",
+                "INSERT OR IGNORE INTO products (code, name, unit_label, has_commercial_inventory, current_stock, public_price, preferential_price, container_price, updated_at) VALUES ('paca_24', 'Paca de Agua (24 bolsitas)', 'paca', 1, 0, 6000, 5000, NULL, ?)",
                 arrayOf(now)
             )
             db.execSQL(
@@ -159,7 +195,7 @@ abstract class AppDatabase : RoomDatabase() {
 
             // Initial price history entries
             db.execSQL(
-                "INSERT INTO price_history (product_code, public_price, preferential_price, container_price, effective_from, created_by, created_by_name, notes, created_at) VALUES ('botellon_agua', 5000, 5000, 18000, ?, NULL, 'Sistema Inicial', 'Tarifa base inicial', ?)",
+                "INSERT INTO price_history (product_code, public_price, preferential_price, container_price, effective_from, created_by, created_by_name, notes, created_at) VALUES ('botellon_agua', 5000, 4000, 18000, ?, NULL, 'Sistema Inicial', 'Tarifa base inicial', ?)",
                 arrayOf(today, now)
             )
             db.execSQL(
@@ -167,7 +203,7 @@ abstract class AppDatabase : RoomDatabase() {
                 arrayOf(today, now)
             )
             db.execSQL(
-                "INSERT INTO price_history (product_code, public_price, preferential_price, container_price, effective_from, created_by, created_by_name, notes, created_at) VALUES ('paca_24', NULL, 5000, NULL, ?, NULL, 'Sistema Inicial', 'Precio público pendiente por definir por el Jefe', ?)",
+                "INSERT INTO price_history (product_code, public_price, preferential_price, container_price, effective_from, created_by, created_by_name, notes, created_at) VALUES ('paca_24', 6000, 5000, NULL, ?, NULL, 'Sistema Inicial', 'Tarifa base inicial', ?)",
                 arrayOf(today, now)
             )
             db.execSQL(

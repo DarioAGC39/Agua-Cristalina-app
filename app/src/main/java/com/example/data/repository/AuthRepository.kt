@@ -301,14 +301,54 @@ class AuthRepository(private val db: AppDatabase) {
         role: UserRole?,
         permissions: Set<PermissionKey>?,
         active: Boolean?,
-        newPassword: String?
+        newPassword: String?,
+        username: String? = null,
+        driverDoc: String? = null,
+        driverPhone: String? = null,
+        driverPlate: String? = null,
+        driverMotoRate: Long? = null,
+        updateDriverMotoRate: Boolean = false,
+        clientPhone: String? = null,
+        clientAddress: String? = null,
+        clientNeighborhood: String? = null,
+        clientNotes: String? = null,
+        employeePosition: String? = null,
+        employeePhone: String? = null,
+        employeeSalary: Long? = null
     ) {
         requireJefe(actor)
         val existing = coreDao.getUserById(targetId)
             ?: throw DomainValidationException("Usuario no encontrado.")
-        val updatedName = fullName?.trim()?.takeIf { it.length >= 3 } ?: existing.fullName
-        val updatedRole = role ?: UserRole.fromKey(existing.role)
-        val updatedPerms = permissions ?: parsePermissions(existing.permissionsJson)
+        val existingRole = UserRole.fromKey(existing.role)
+        val updatedName = if (fullName != null) {
+            val trimmed = fullName.trim()
+            if (trimmed.length < 3) throw DomainValidationException("El nombre debe tener al menos 3 caracteres.")
+            trimmed
+        } else {
+            existing.fullName
+        }
+        val updatedUsername = if (username != null) {
+            val cleanUser = username.trim().lowercase()
+            if (!Regex("^[a-zA-Z0-9_.-]{3,32}$").matches(cleanUser)) {
+                throw DomainValidationException("Usuario inválido (3-32 caracteres alfanuméricos, _, . o -).")
+            }
+            val taken = coreDao.getUserByUsername(cleanUser)
+            if (taken != null && taken.id != existing.id) {
+                throw DomainValidationException("El usuario '$cleanUser' ya está en uso.")
+            }
+            cleanUser
+        } else {
+            existing.username
+        }
+        val updatedRole = role ?: existingRole
+        if (existing.id == actor.id && updatedRole != UserRole.JEFE) {
+            throw DomainValidationException("No puede cambiar el rol de su propia cuenta de Jefe.")
+        }
+        val updatedPerms = when {
+            permissions != null -> permissions
+            role != null && role != existingRole -> ROLE_DEFAULT_PERMISSIONS[updatedRole].orEmpty()
+            else -> parsePermissions(existing.permissionsJson)
+        }
         val updatedActive = if (active == null) existing.active else if (active) 1 else 0
         if (existing.id == actor.id && updatedActive == 0) {
             throw DomainValidationException("No puede desactivar su propia cuenta de Jefe.")
@@ -325,6 +365,7 @@ class AuthRepository(private val db: AppDatabase) {
         db.withTransaction {
             coreDao.updateUser(
                 existing.copy(
+                    username = updatedUsername,
                     fullName = updatedName,
                     role = updatedRole.key,
                     permissionsJson = permissionsToJson(updatedPerms),
@@ -333,13 +374,39 @@ class AuthRepository(private val db: AppDatabase) {
                 )
             )
             deliveryDao.getDriverByLinkedUserId(targetId)?.let { drv ->
-                deliveryDao.updateDriver(drv.copy(fullName = updatedName, active = updatedActive))
+                deliveryDao.updateDriver(
+                    drv.copy(
+                        fullName = updatedName,
+                        documentNumber = driverDoc?.trim() ?: drv.documentNumber,
+                        phone = driverPhone?.trim() ?: drv.phone,
+                        vehiclePlate = driverPlate?.trim()?.uppercase() ?: drv.vehiclePlate,
+                        motoRentalRate = if (updateDriverMotoRate) driverMotoRate else drv.motoRentalRate,
+                        active = updatedActive
+                    )
+                )
             }
             clientDao.getCustomerByLinkedUserId(targetId)?.let { cust ->
-                clientDao.updateCustomer(cust.copy(fullName = updatedName, active = updatedActive))
+                clientDao.updateCustomer(
+                    cust.copy(
+                        fullName = updatedName,
+                        phone = clientPhone?.trim() ?: cust.phone,
+                        address = clientAddress?.trim() ?: cust.address,
+                        neighborhood = clientNeighborhood?.trim() ?: cust.neighborhood,
+                        notes = clientNotes?.trim() ?: cust.notes,
+                        active = updatedActive
+                    )
+                )
             }
             financeDao.getEmployeeAnyStatusByLinkedUserId(targetId)?.let { emp ->
-                financeDao.updateEmployee(emp.copy(fullName = updatedName, active = updatedActive))
+                financeDao.updateEmployee(
+                    emp.copy(
+                        fullName = updatedName,
+                        position = employeePosition?.trim()?.ifBlank { emp.position } ?: emp.position,
+                        phone = employeePhone?.trim() ?: emp.phone,
+                        monthlySalary = employeeSalary?.takeIf { it > 0L } ?: emp.monthlySalary,
+                        active = updatedActive
+                    )
+                )
             }
             coreDao.insertActivityLog(
                 ActivityLogEntity(
@@ -349,7 +416,74 @@ class AuthRepository(private val db: AppDatabase) {
                     actionType = "actualizar_usuario",
                     entityType = "users",
                     entityId = targetId.toString(),
-                    summary = "Usuario actualizado: $updatedName (${existing.username})",
+                    summary = "Usuario actualizado: $updatedName (@$updatedUsername)",
+                    amountCop = null,
+                    businessDate = ColombiaTime.today(),
+                    createdAt = now
+                )
+            )
+        }
+    }
+
+    suspend fun deleteUserAccount(actor: AuthUser, targetId: Long) {
+        requireJefe(actor)
+        if (actor.id == targetId) {
+            throw DomainValidationException("No puede eliminar su propia cuenta en sesión.")
+        }
+        val existing = coreDao.getUserById(targetId)
+            ?: throw DomainValidationException("Cuenta de usuario no encontrada.")
+        if (UserRole.fromKey(existing.role) == UserRole.JEFE) {
+            val activeJefes = coreDao.getAllUsers().count {
+                it.id != targetId && it.role == UserRole.JEFE.key && it.active == 1
+            }
+            if (activeJefes == 0) {
+                throw DomainValidationException("Debe existir al menos otra cuenta de Jefe activa en el sistema.")
+            }
+        }
+        val now = ColombiaTime.nowTimestamp()
+        db.withTransaction {
+            coreDao.deleteResetTokensForUser(targetId)
+            coreDao.deleteUserById(targetId)
+
+            deliveryDao.getDriverByLinkedUserId(targetId)?.let { drv ->
+                val hasHistory = deliveryDao.countAllDispatchesByDriver(drv.id) > 0 ||
+                    deliveryDao.countAllContractsByDriver(drv.id) > 0 ||
+                    deliveryDao.countAllSettlementsByDriver(drv.id) > 0
+                if (hasHistory) {
+                    deliveryDao.updateDriver(drv.copy(linkedUserId = null, active = 0))
+                } else {
+                    deliveryDao.deleteDriverById(drv.id)
+                }
+            }
+
+            financeDao.getEmployeeAnyStatusByLinkedUserId(targetId)?.let { emp ->
+                val hasHistory = financeDao.countAdvancesForEmployee(emp.id) > 0 ||
+                    financeDao.countSalaryPaymentsForEmployee(emp.id) > 0
+                if (hasHistory) {
+                    financeDao.updateEmployee(emp.copy(linkedUserId = null, active = 0))
+                } else {
+                    financeDao.deleteEmployeeById(emp.id)
+                }
+            }
+
+            clientDao.getCustomerByLinkedUserId(targetId)?.let { cust ->
+                val hasOrders = clientDao.getOrdersForCustomer(cust.id).isNotEmpty()
+                if (hasOrders) {
+                    clientDao.updateCustomer(cust.copy(linkedUserId = null, active = 0))
+                } else {
+                    clientDao.deleteCustomerById(cust.id)
+                }
+            }
+
+            coreDao.insertActivityLog(
+                ActivityLogEntity(
+                    userId = actor.id,
+                    userName = actor.fullName,
+                    userRole = actor.role.key,
+                    actionType = "eliminar_usuario",
+                    entityType = "users",
+                    entityId = targetId.toString(),
+                    summary = "Cuenta eliminada: ${existing.fullName} (@${existing.username}, ${UserRole.fromKey(existing.role).label})",
                     amountCop = null,
                     businessDate = ColombiaTime.today(),
                     createdAt = now

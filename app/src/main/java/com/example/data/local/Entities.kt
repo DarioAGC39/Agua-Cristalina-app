@@ -516,6 +516,9 @@ data class ClientOrderEntity(
     val status: String,
     @ColumnInfo(name = "assigned_driver_id") val assignedDriverId: Long? = null,
     @ColumnInfo(name = "assigned_driver_name") val assignedDriverName: String? = null,
+    @ColumnInfo(name = "payment_confirmed") val paymentConfirmed: Int = 0,
+    @ColumnInfo(name = "paid_amount") val paidAmount: Long? = null,
+    @ColumnInfo(name = "driver_profit") val driverProfit: Long = 0L,
     val notes: String = "",
     @ColumnInfo(name = "created_at") val createdAt: String,
     @ColumnInfo(name = "updated_at") val updatedAt: String
